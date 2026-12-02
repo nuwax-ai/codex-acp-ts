@@ -106,7 +106,7 @@ describe("Gateway model discovery (providers/set)", () => {
 
         await fixture.getCodexAcpAgent().setProvider(GATEWAY);
 
-        expect(appServer.modelProviderModelsContext).toHaveBeenCalledOnce();
+        expect(appServer.modelProviderModelsContext).toHaveBeenCalledTimes(2);
         expect(appServer.modelProviderModelsList).toHaveBeenCalledWith({
             baseUrl: GATEWAY.baseUrl,
             headers: {
@@ -290,10 +290,13 @@ describe("Gateway model discovery (providers/set)", () => {
         expect((await client.fetchAvailableModels()).map((model) => model.id)).toEqual(["gpt-5.3-codex"]);
     });
 
-    it("keeps the current gateway when the replacement connection rejects the candidate listing", async () => {
-        const replacement = createFixture().getCodexAcpClient();
+    it.each([true, false])("keeps the current gateway if the replacement denies the candidate (old connection lost: %s)", async (connectionLost) => {
+        const replacementFixture = createFixture();
+        const replacement = replacementFixture.getCodexAcpClient();
         vi.spyOn(replacement, "initialize").mockResolvedValue();
-        vi.spyOn(replacement, "resumeSession").mockResolvedValue({ models: [] } as never);
+        const resumePrevious = vi.spyOn(replacement, "resumeSession").mockResolvedValue({ models: [] } as never);
+        vi.mocked(replacementFixture.getCodexAppServerClient().modelProviderModelsContext)
+            .mockResolvedValue({ policyContext: "replacement-policy" });
         const applyCandidate = vi.spyOn(replacement, "setProvider");
         const restart = vi.fn().mockResolvedValue(replacement);
         const fixture = createFixture(codexModels(), restart);
@@ -307,9 +310,13 @@ describe("Gateway model discovery (providers/set)", () => {
             }
         ).sessions;
         sessions.set("thread-1", createTestSessionState({ sessionId: "thread-1" }));
-        vi.mocked(fixture.getCodexAppServerClient().modelProviderModelsContext).mockRejectedValueOnce(
-            new Error("connection is disposed"),
-        );
+        if (connectionLost) {
+            vi.mocked(fixture.getCodexAppServerClient().modelProviderModelsContext).mockRejectedValueOnce(
+                new Error("connection is disposed"),
+            );
+        } else {
+            listMock.mockResolvedValueOnce(listing(["gpt-5.3-codex"]));
+        }
         listMock.mockRejectedValueOnce(new Error("candidate unavailable"));
 
         await expect(agent.setProvider({
@@ -319,6 +326,8 @@ describe("Gateway model discovery (providers/set)", () => {
 
         expect(restart).toHaveBeenCalledOnce();
         expect(applyCandidate).not.toHaveBeenCalled();
+        expect(resumePrevious).toHaveBeenCalledOnce();
+        expect(replacement.listProviders()[0]?.current?.baseUrl).toBe(GATEWAY.baseUrl);
         expect(agent.listProviders({}).providers[0]?.current?.baseUrl).toBe(GATEWAY.baseUrl);
     });
 

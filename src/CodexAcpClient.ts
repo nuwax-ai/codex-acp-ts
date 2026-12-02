@@ -493,7 +493,7 @@ export class CodexAcpClient {
             throw RequestError.invalidParams({baseUrl: request.baseUrl}, "baseUrl must be an http(s) URL");
         }
         try {
-            await this.refreshGatewayListing(gatewayConfig, true);
+            await this.refreshGatewayListing(gatewayConfig);
         } catch (error) {
             if (isGatewayDiscoveryConnectionLoss(error)) {
                 return gatewayConfig;
@@ -509,25 +509,34 @@ export class CodexAcpClient {
         return gatewayConfig;
     }
 
-    async refreshGatewayListing(gatewayConfig: GatewayConfig, allowCache: boolean): Promise<void> {
-        let policyContext = await readGatewayPolicyContext(this.codexClient);
-        if (allowCache
-            && this.hasProviderRouting(gatewayConfig)
+    private async refreshGatewayListing(gatewayConfig: GatewayConfig): Promise<void> {
+        const policyContext = await readGatewayPolicyContext(this.codexClient);
+        if (this.hasProviderRouting(gatewayConfig)
             && this.gatewayConfig?.listingPolicyContext === policyContext) {
             gatewayConfig.listedModels = this.gatewayConfig?.listedModels ?? null;
             gatewayConfig.listingPolicyContext = policyContext;
-        } else {
-            const listing = await listGatewayModels(
-                this.codexClient,
-                gatewayConfig.config.base_url,
-                gatewayConfig.config.http_headers,
-            );
-            gatewayConfig.listedModels = listing.models;
-            // The listing reports the policy fingerprint observed around the request; prefer it over the
-            // earlier read so a policy change between the two RPCs cannot associate the cache with a
-            // policy that no longer applied.
-            gatewayConfig.listingPolicyContext = listing.policyContext;
+            return;
         }
+        await this.loadGatewayListing(gatewayConfig);
+    }
+
+    /** Verify the candidate on the connection that will apply it. */
+    async confirmGatewayListing(gatewayConfig: GatewayConfig): Promise<void> {
+        const policyContext = await readGatewayPolicyContext(this.codexClient);
+        if (gatewayConfig.listingPolicyContext !== policyContext) {
+            await this.loadGatewayListing(gatewayConfig);
+        }
+    }
+
+    private async loadGatewayListing(gatewayConfig: GatewayConfig): Promise<void> {
+        const listing = await listGatewayModels(
+            this.codexClient,
+            gatewayConfig.config.base_url,
+            gatewayConfig.config.http_headers,
+        );
+        gatewayConfig.listedModels = listing.models;
+        // Use the policy observed during the actual request.
+        gatewayConfig.listingPolicyContext = listing.policyContext;
     }
 
     /** Whether `providers/set` already applied the provider config of `gatewayConfig`. */
@@ -1707,7 +1716,7 @@ export class CodexAcpClient {
             config: {...current.config},
             listedModels: current.listedModels ?? null,
         };
-        await this.refreshGatewayListing(refreshed, true);
+        await this.refreshGatewayListing(refreshed);
         if (this.gatewayConfigSource === "acpProviders" && this.gatewayConfig === current) {
             this.gatewayConfig = refreshed;
         }

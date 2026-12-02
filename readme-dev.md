@@ -38,8 +38,9 @@ environment, so the harness CLI's own `NUWAX_*` startup group never sees orphan 
 For a user-facing walkthrough (adapter and CLI, with per-provider setup examples), see [my-docs/usage-guide.md](my-docs/usage-guide.md).
 
 The app-server starts with `--acp-provider-selection-deferred`, including after supervisor restarts.
-Before a route is selected, a leftover OpenAI login does not trigger the default ChatGPT managed-config
-loader. An explicit enterprise `requirements.config_server` or OpenAI login keeps its existing path.
+Before an OpenAI auth route is selected, the engine uses its local default model catalog and skips
+background workspace discovery and Workload Identity activation. A trusted enterprise
+`requirements.config_server` uses its own authentication. Explicit OpenAI login retains its normal flow.
 Implicit Apps, remote plugins, and Git attribution also require the active session to use first-party
 auth and the Harness `NUWAX_OPENAI_EGRESS` opt-in.
 
@@ -375,9 +376,9 @@ Sessions already open get the models of the new routing when the provider restar
 narrowed. A failed listing (network error, a status other than 2xx or 4xx, malformed body, or the timeout) fails
 `providers/set` with `internal_error` and keeps the current routing; a base URL that is not http(s) fails with
 `invalid_params`. A listing that finishes after a newer `providers/set` or `providers/disable` was applied is
-dropped. The current routing changes only after the candidate listing succeeds on the current connection, or on
-the replacement connection when a restart was needed; a failed listing therefore leaves `providers/list` and new
-sessions on the previous routing. A model-list refresh that started before a routing change cannot write its result
+dropped. Before committing the candidate, the connection that will apply it checks its policy context.
+When the context differs, that connection lists the candidate again. After a restart, a rejected candidate
+leaves `providers/list` and new sessions on the previous routing, and existing sessions resume with that routing. A model-list refresh that started before a routing change cannot write its result
 back over the new provider. The `gateway` auth method and providers from
 the Codex config are not listed.
 

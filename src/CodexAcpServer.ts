@@ -13,6 +13,7 @@ import {createMcpServerSignIn, type McpServerSignIn} from "./mcp/McpServerSignIn
 import {getRequestedMcpServerNames, McpSessionStartup, parseMcpStartupAwaitTimeoutMs} from "./mcp/McpSessionStartup";
 import {
     CodexAcpClient,
+    type GatewayConfig,
     type JsonObject,
     OPENAI_PROVIDER_ID,
     type SessionMetadata,
@@ -2387,28 +2388,16 @@ export class CodexAcpServer {
 
     async setProvider(params: acp.SetProviderRequest): Promise<acp.SetProviderResponse> {
         const request = ++this.providerRequests;
-        // A provider restart can replace the client while the models are listed, so the routing goes to the current one.
-        const gatewayConfig = await this.codexAcpClient.prepareProvider(params);
+        const preparedOn = this.codexAcpClient;
+        const gatewayConfig = await preparedOn.prepareProvider(params);
         if (this.appliedProviderRequest > request) {
             logger.log("providers/set dropped: a newer provider request was applied while the models were listed");
             return { };
         }
         this.appliedProviderRequest = request;
-        if (this.codexAcpClient.hasProviderRouting(gatewayConfig)
-            && gatewayConfig.listingPolicyContext !== undefined
-            && !this.providerUpdateFailed) {
-            // The same routing again needs no restart. A restart would lose every session that Codex has not
-            // persisted yet (no model turn). An update in flight that applies this routing still has to finish.
-            logger.log("providers/set unchanged: the app-server is not restarted");
-            await this.waitForProviderUpdate();
-            return { };
-        }
-        // The restarted app-server takes the listing too and does not list the models again.
         await this.enqueueProviderUpdate(
             (client) => client.setProvider(gatewayConfig),
-            gatewayConfig.listingPolicyContext === undefined
-                ? (client) => client.refreshGatewayListing(gatewayConfig, false)
-                : undefined,
+            { config: gatewayConfig, preparedOn },
         );
         return { };
     }
@@ -2425,13 +2414,21 @@ export class CodexAcpServer {
 
     private async enqueueProviderUpdate(
         apply: (client: CodexAcpClient) => void,
-        validate?: (client: CodexAcpClient) => Promise<void>,
+        candidate?: { config: GatewayConfig; preparedOn: CodexAcpClient },
     ): Promise<void> {
         const previous = this.providerUpdate?.catch(() => undefined) ?? Promise.resolve();
+        let candidateFailure: { error: unknown } | undefined;
         const update = previous.then(async () => {
-            if (this.sessions.size === 0) {
-                await validate?.(this.codexAcpClient);
-                apply(this.codexAcpClient);
+            const current = this.codexAcpClient;
+            const reconnect = candidate !== undefined
+                && candidate.preparedOn === current
+                && candidate.config.listingPolicyContext === undefined;
+            const unchanged = candidate !== undefined
+                && current.hasProviderRouting(candidate.config)
+                && !this.providerUpdateFailed;
+            if (!reconnect && (this.sessions.size === 0 || unchanged)) {
+                if (candidate !== undefined) await current.confirmGatewayListing(candidate.config);
+                apply(current);
                 return;
             }
 
@@ -2459,15 +2456,21 @@ export class CodexAcpServer {
                 throw new Error("Cannot restart nuwax-harness app-server before ACP initialization");
             }
             await replacement.initialize(this.initializeRequest);
-            await validate?.(replacement);
-            apply(replacement);
+            if (candidate !== undefined) {
+                replacement.adoptRoutingFrom(previousClient);
+                try {
+                    await replacement.confirmGatewayListing(candidate.config);
+                } catch (error) {
+                    // The old child has already exited. Install the healthy
+                    // replacement with the old route and resume its sessions.
+                    candidateFailure = { error };
+                }
+            }
+            if (candidateFailure === undefined) {
+                apply(replacement);
+            }
             this.codexAcpClient = replacement;
-            const replacedClient = this.codexAcpClient;
-            this.codexAcpClient = replacement;
-            // The replaced client's connection is gone; release its per-load
-            // restored-usage captures so nothing outlives the app-server it
-            // belonged to.
-            replacedClient.appServerClient.dispose();
+            previousClient.appServerClient.dispose();
             this.sessionIndex.observe(replacement);
             this.availableCommands = this.createAvailableCommands(replacement);
 
@@ -2562,6 +2565,7 @@ export class CodexAcpServer {
         this.recovery?.settleReplacement(update);
         try {
             await update;
+            if (candidateFailure !== undefined) throw candidateFailure.error;
         } catch (error) {
             throw this.recovery?.mapError(error) ?? error;
         } finally {
