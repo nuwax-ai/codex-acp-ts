@@ -266,6 +266,62 @@ describe("Gateway model discovery (providers/set)", () => {
         expect((await fixture.getCodexAcpClient().fetchAvailableModels()).map((m) => m.id)).toEqual(["gpt-5.3-codex"]);
     });
 
+    it("does not let a stale catalog refresh replace a newly applied gateway", async () => {
+        listMock.mockResolvedValueOnce(listing(["gpt-5.4"]));
+        const fixture = createFixture();
+        const agent = fixture.getCodexAcpAgent();
+        const client = fixture.getCodexAcpClient();
+        await agent.setProvider(GATEWAY);
+
+        const staleListing = deferred<ModelProviderModelsListResponse>();
+        vi.mocked(fixture.getCodexAppServerClient().modelProviderModelsContext).mockResolvedValue({
+            policyContext: "policy-2",
+        });
+        listMock.mockImplementation(async (params) =>
+            params.baseUrl === GATEWAY.baseUrl ? staleListing.promise : listing(["gpt-5.3-codex"]),
+        );
+        const staleRefresh = client.fetchAvailableModels();
+        await vi.waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+        await agent.setProvider({ ...GATEWAY, baseUrl: "https://other.example/v1" });
+        staleListing.resolve(listing(["gpt-5.4"]));
+        await staleRefresh;
+
+        expect(agent.listProviders({}).providers[0]?.current?.baseUrl).toBe("https://other.example/v1");
+        expect((await client.fetchAvailableModels()).map((model) => model.id)).toEqual(["gpt-5.3-codex"]);
+    });
+
+    it("keeps the current gateway when the replacement connection rejects the candidate listing", async () => {
+        const replacement = createFixture().getCodexAcpClient();
+        vi.spyOn(replacement, "initialize").mockResolvedValue();
+        vi.spyOn(replacement, "resumeSession").mockResolvedValue({ models: [] } as never);
+        const applyCandidate = vi.spyOn(replacement, "setProvider");
+        const restart = vi.fn().mockResolvedValue(replacement);
+        const fixture = createFixture(codexModels(), restart);
+        const agent = fixture.getCodexAcpAgent();
+        await agent.initialize({ protocolVersion: acp.PROTOCOL_VERSION });
+        listMock.mockResolvedValueOnce(listing(["gpt-5.4"]));
+        await agent.setProvider(GATEWAY);
+        const sessions = (
+            agent as unknown as {
+                sessions: Map<string, ReturnType<typeof createTestSessionState>>;
+            }
+        ).sessions;
+        sessions.set("thread-1", createTestSessionState({ sessionId: "thread-1" }));
+        vi.mocked(fixture.getCodexAppServerClient().modelProviderModelsContext).mockRejectedValueOnce(
+            new Error("connection is disposed"),
+        );
+        listMock.mockRejectedValueOnce(new Error("candidate unavailable"));
+
+        await expect(agent.setProvider({
+            ...GATEWAY,
+            baseUrl: "https://other.example/v1",
+        })).rejects.toThrow(/candidate unavailable/);
+
+        expect(restart).toHaveBeenCalledOnce();
+        expect(applyCandidate).not.toHaveBeenCalled();
+        expect(agent.listProviders({}).providers[0]?.current?.baseUrl).toBe(GATEWAY.baseUrl);
+    });
+
     it("applies a providers/set to the app-server that a provider restart starts while it lists the models", async () => {
         const otherListed = deferred<ModelProviderModelsListResponse>();
         listMock.mockImplementation(async (params) =>

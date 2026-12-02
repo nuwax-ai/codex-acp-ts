@@ -375,7 +375,10 @@ Sessions already open get the models of the new routing when the provider restar
 narrowed. A failed listing (network error, a status other than 2xx or 4xx, malformed body, or the timeout) fails
 `providers/set` with `internal_error` and keeps the current routing; a base URL that is not http(s) fails with
 `invalid_params`. A listing that finishes after a newer `providers/set` or `providers/disable` was applied is
-dropped. The `gateway` auth method and providers from
+dropped. The current routing changes only after the candidate listing succeeds on the current connection, or on
+the replacement connection when a restart was needed; a failed listing therefore leaves `providers/list` and new
+sessions on the previous routing. A model-list refresh that started before a routing change cannot write its result
+back over the new provider. The `gateway` auth method and providers from
 the Codex config are not listed.
 
 #### Known gaps

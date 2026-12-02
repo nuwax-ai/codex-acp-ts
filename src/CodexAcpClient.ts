@@ -1708,7 +1708,9 @@ export class CodexAcpClient {
             listedModels: current.listedModels ?? null,
         };
         await this.refreshGatewayListing(refreshed, true);
-        this.gatewayConfig = refreshed;
+        if (this.gatewayConfigSource === "acpProviders" && this.gatewayConfig === current) {
+            this.gatewayConfig = refreshed;
+        }
         return refreshed.listedModels ?? null;
     }
 

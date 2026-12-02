@@ -26,7 +26,7 @@ type AgentConnection = {
   close(): void;
 };
 
-async function runProtocol(protocolVersion: 1 | 2): Promise<void> {
+async function runProtocol(protocolVersion: 1 | 2, workloadIdentity = false): Promise<void> {
   const mock = await startMockResponsesServer();
   const proxy = await startCountingProxy();
   const temporaryRoot = join(process.cwd(), "tmp");
@@ -37,7 +37,9 @@ async function runProtocol(protocolVersion: 1 | 2): Promise<void> {
   const cwd = join(root, "workspace");
   const codexHome = join(root, "codex-home");
   const logs = join(root, "logs");
+  const identityToken = join(root, "synthetic-identity-assertion");
   for (const path of [cwd, codexHome, logs]) mkdirSync(path);
+  if (workloadIdentity) writeFileSync(identityToken, "synthetic-identity-assertion");
   writeCodexHomeConfig(codexHome, {
     model: INTEGRATION_MODEL_ID.model,
     model_reasoning_effort: INTEGRATION_MODEL_ID.effort,
@@ -79,6 +81,12 @@ async function runProtocol(protocolVersion: 1 | 2): Promise<void> {
         HTTP_PROXY: proxy.url,
         ALL_PROXY: proxy.url,
         NO_PROXY: "127.0.0.1,localhost",
+        ...(workloadIdentity
+          ? {
+              OPENAI_FEDERATION_RULE_ID: "synthetic-rule",
+              OPENAI_IDENTITY_TOKEN_FILE: identityToken,
+            }
+          : {}),
       },
       stdio: ["pipe", "pipe", "pipe"],
     },
@@ -251,10 +259,15 @@ async function startCountingProxy(): Promise<{
 describeIntegration(
   "integration: ACP egress and policy-aware model discovery",
   () => {
-    it.each([1, 2] as const)(
-      "v%s uses the gateway and leaves synthetic OpenAI login idle",
-      async (protocolVersion) => {
-        await runProtocol(protocolVersion);
+    it.each([
+      [1, false],
+      [2, false],
+      [1, true],
+      [2, true],
+    ] as const)(
+      "v%s uses the gateway and leaves synthetic credentials idle (workload identity: %s)",
+      async (protocolVersion, workloadIdentity) => {
+        await runProtocol(protocolVersion, workloadIdentity);
       },
       60_000,
     );

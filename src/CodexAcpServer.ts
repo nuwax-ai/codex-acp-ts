@@ -2403,12 +2403,13 @@ export class CodexAcpServer {
             await this.waitForProviderUpdate();
             return { };
         }
-        this.codexAcpClient.setProvider(gatewayConfig);
         // The restarted app-server takes the listing too and does not list the models again.
-        await this.enqueueProviderUpdate((client) => client.setProvider(gatewayConfig));
-        if (gatewayConfig.listingPolicyContext === undefined) {
-            await this.codexAcpClient.refreshGatewayListing(gatewayConfig, false);
-        }
+        await this.enqueueProviderUpdate(
+            (client) => client.setProvider(gatewayConfig),
+            gatewayConfig.listingPolicyContext === undefined
+                ? (client) => client.refreshGatewayListing(gatewayConfig, false)
+                : undefined,
+        );
         return { };
     }
 
@@ -2422,10 +2423,15 @@ export class CodexAcpServer {
         return { };
     }
 
-    private async enqueueProviderUpdate(apply: (client: CodexAcpClient) => void): Promise<void> {
+    private async enqueueProviderUpdate(
+        apply: (client: CodexAcpClient) => void,
+        validate?: (client: CodexAcpClient) => Promise<void>,
+    ): Promise<void> {
         const previous = this.providerUpdate?.catch(() => undefined) ?? Promise.resolve();
         const update = previous.then(async () => {
             if (this.sessions.size === 0) {
+                await validate?.(this.codexAcpClient);
+                apply(this.codexAcpClient);
                 return;
             }
 
@@ -2449,11 +2455,12 @@ export class CodexAcpServer {
             for (const session of this.sessions.values()) {
                 if (session.subagents instanceof StandardSubagentEventRouter) await session.subagents.finishOutstanding("disconnected");
             }
-            apply(replacement);
             if (this.initializeRequest === null) {
                 throw new Error("Cannot restart nuwax-harness app-server before ACP initialization");
             }
             await replacement.initialize(this.initializeRequest);
+            await validate?.(replacement);
+            apply(replacement);
             this.codexAcpClient = replacement;
             const replacedClient = this.codexAcpClient;
             this.codexAcpClient = replacement;
