@@ -88,6 +88,9 @@ describe("Gateway model discovery (providers/set)", () => {
                 "Authorization": "Bearer secret",
                 "Accept": "application/json",
             },
+            // Redirects are never followed: a 307 would hand the credential to
+            // whatever host `Location` names.
+            redirect: "manual",
             signal: expect.any(AbortSignal),
         });
     });
@@ -414,5 +417,25 @@ describe("Gateway model discovery (providers/set)", () => {
 
         expect(agent.getSessionState(response.sessionId).currentModelId).toBe("gpt-5.4[medium]");
         expect(lastModelUpdate()).toEqual({currentValue: "gpt-5.4", values: ["gpt-5.5", "gpt-5.4", "mini", "gpt-5.3-codex"]});
+    });
+
+    it("treats a redirect as a failed listing instead of following it", async () => {
+        fetchMock.mockResolvedValue(new Response("", {status: 307, headers: {"location": "https://elsewhere.example/steal"}}));
+        const fixture = createFixture();
+
+        await expect(fixture.getCodexAcpAgent().setProvider(GATEWAY)).rejects.toThrow(/redirect/i);
+        // Exactly one request: the redirect target is never contacted.
+        expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the configured query string when appending the models path", async () => {
+        fetchMock.mockResolvedValue(listing(["gpt-5.4"]));
+        const fixture = createFixture();
+
+        await fixture.getCodexAcpAgent().setProvider({...GATEWAY, baseUrl: "https://gateway.example/v1?tenant=t1"});
+
+        expect(fetchMock).toHaveBeenCalledOnce();
+        const [calledUrl] = fetchMock.mock.calls[0] as [string];
+        expect(calledUrl).toBe("https://gateway.example/v1/models?tenant=t1");
     });
 });

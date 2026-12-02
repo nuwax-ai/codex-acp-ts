@@ -24,8 +24,14 @@ export async function listGatewayModels(
     baseUrl: string,
     headers: Record<string, string>,
 ): Promise<GatewayModelIds | null> {
-    const url = `${baseUrl.replace(/\/+$/, "")}/models`;
-    const parsedUrl = URL.canParse(url) ? new URL(url) : null;
+    // Build the listing URL structurally: a base like `http://gw/v1?key=1` used to
+    // string-concatenate into `http://gw/v1?key=1/models`, pushing the protocol
+    // path into the query value. Mutating `pathname` keeps the configured query.
+    const parsedUrl = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
+    if (parsedUrl) {
+        parsedUrl.pathname = `${parsedUrl.pathname.replace(/\/+$/, "")}/models`;
+    }
+    const url = parsedUrl ? parsedUrl.toString() : `${baseUrl.replace(/\/+$/, "")}/models`;
     const path = parsedUrl?.pathname ?? url;
     if (parsedUrl?.username || parsedUrl?.password) {
         // Node's fetch refuses such a URL, with a message that holds the credentials.
@@ -48,14 +54,24 @@ export async function listGatewayModels(
     let response: Response;
     let body: string;
     try {
+        // Never follow a redirect. Node's fetch follows 3xx by default and keeps
+        // non-standard custom headers (the provider's `X-Api-Key`) on the new
+        // origin, so a gateway answering 307 handed the credential to a host the
+        // operator never configured. A 3xx here is treated as a failed listing.
         response = await fetch(url, {
             method: "GET",
             headers: requestHeaders,
+            redirect: "manual",
             signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
         });
         body = await response.text();
     } catch (error) {
         throw failure(`failed: ${error instanceof Error ? error.message : String(error)}`, {});
+    }
+    if (response.status >= 300 && response.status < 400) {
+        throw failure(`was redirected (HTTP ${response.status}); redirects are not followed`, {
+            status: response.status,
+        });
     }
     if (response.status >= 400 && response.status < 500) {
         logger.log("The gateway has no model listing; models are not narrowed", {path, status: response.status});
