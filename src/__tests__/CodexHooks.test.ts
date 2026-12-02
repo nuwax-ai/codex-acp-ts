@@ -91,14 +91,14 @@ describe("Codex hook configuration", () => {
         const prepared = prepareCodexHookConfig({model: "gpt-5", hooks});
 
         expect(prepared.sessionConfig).toEqual({model: "gpt-5"});
-        expect(prepared.appServerStartupArgs.slice(0, 2)).toEqual(["app-server", "-c"]);
-        await expect(`${prepared.appServerStartupArgs[2]}\n`).toMatchFileSnapshot("data/codex-hook-config-override.txt");
+        expect(prepared.appServerStartupArgs.slice(0, 3)).toEqual(["app-server", "--acp-provider-selection-deferred", "-c"]);
+        await expect(`${prepared.appServerStartupArgs[3]}\n`).toMatchFileSnapshot("data/codex-hook-config-override.txt");
     });
 
     it("keeps the existing path when config has no hooks", () => {
         expect(prepareCodexHookConfig({model: "gpt-5"})).toEqual({
             sessionConfig: {model: "gpt-5"},
-            appServerStartupArgs: ["app-server"],
+            appServerStartupArgs: ["app-server", "--acp-provider-selection-deferred"],
         });
     });
 });

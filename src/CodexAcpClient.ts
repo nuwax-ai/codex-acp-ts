@@ -85,9 +85,11 @@ import {changesSystemPrompt, clientPromptText, type SessionInstructions} from ".
 import {
     GatewayListingError,
     type GatewayModelIds,
+    isGatewayDiscoveryConnectionLoss,
     isListedModelId,
     listGatewayModels,
     narrowToListedModels,
+    readGatewayPolicyContext,
 } from "./GatewayModelDiscovery";
 import {findSupportedEffort} from "./ModelConfigOption";
 import {disableUnsupportedSkills, withoutUnsupportedSkills} from "./UnsupportedSkills";
@@ -490,13 +492,12 @@ export class CodexAcpClient {
         if (!URL.canParse(request.baseUrl) || !["http:", "https:"].includes(new URL(request.baseUrl).protocol)) {
             throw RequestError.invalidParams({baseUrl: request.baseUrl}, "baseUrl must be an http(s) URL");
         }
-        // Reuse needs the very same headers, so a rotated token lists again, and a failed listing then fails that
-        // `providers/set`. Deliberate: AIR keeps its proxy key for the IDE's lifetime and does not rotate it.
-        const previousListing = this.hasProviderRouting(gatewayConfig) ? this.gatewayConfig?.listedModels ?? null : null;
         try {
-            gatewayConfig.listedModels = previousListing
-                ?? await listGatewayModels(gatewayConfig.config.base_url, gatewayConfig.config.http_headers);
+            await this.refreshGatewayListing(gatewayConfig, true);
         } catch (error) {
+            if (isGatewayDiscoveryConnectionLoss(error)) {
+                return gatewayConfig;
+            }
             if (error instanceof GatewayListingError) {
                 throw RequestError.internalError(
                     {providerId: request.providerId, apiType: request.apiType, baseUrl: request.baseUrl},
@@ -506,6 +507,27 @@ export class CodexAcpClient {
             throw error;
         }
         return gatewayConfig;
+    }
+
+    async refreshGatewayListing(gatewayConfig: GatewayConfig, allowCache: boolean): Promise<void> {
+        let policyContext = await readGatewayPolicyContext(this.codexClient);
+        if (allowCache
+            && this.hasProviderRouting(gatewayConfig)
+            && this.gatewayConfig?.listingPolicyContext === policyContext) {
+            gatewayConfig.listedModels = this.gatewayConfig?.listedModels ?? null;
+            gatewayConfig.listingPolicyContext = policyContext;
+        } else {
+            const listing = await listGatewayModels(
+                this.codexClient,
+                gatewayConfig.config.base_url,
+                gatewayConfig.config.http_headers,
+            );
+            gatewayConfig.listedModels = listing.models;
+            // The listing reports the policy fingerprint observed around the request; prefer it over the
+            // earlier read so a policy change between the two RPCs cannot associate the cache with a
+            // policy that no longer applied.
+            gatewayConfig.listingPolicyContext = listing.policyContext;
+        }
     }
 
     /** Whether `providers/set` already applied the provider config of `gatewayConfig`. */
@@ -1349,7 +1371,7 @@ export class CodexAcpClient {
         // does not know is kept, as below. When it lists none, no model is available and the thread keeps its own;
         // the gateway then refuses the requests.
         const narrowedDefault = availableModels.find(m => m.isDefault) ?? availableModels[0];
-        const listed = this.getGatewayListedModels();
+        const listed = this.getCachedGatewayListedModels();
         if (modelId && narrowedDefault && listed !== null && !isListedModelId(modelId, listed)) {
             const defaultModel = narrowedDefault;
             logger.log("The gateway does not list the model of the thread; using the default model", {
@@ -1673,17 +1695,30 @@ export class CodexAcpClient {
             cursor = response.nextCursor;
         } while (cursor);
 
-        const listed = this.getGatewayListedModels();
+        const listed = await this.getGatewayListedModels();
         return listed === null ? models : narrowToListedModels(models, listed);
     }
 
-    private getGatewayListedModels(): GatewayModelIds | null {
+    private async getGatewayListedModels(): Promise<GatewayModelIds | null> {
+        const current = this.gatewayConfigSource === "acpProviders" ? this.gatewayConfig : null;
+        if (current === null) return null;
+        const refreshed: GatewayConfig = {
+            ...current,
+            config: {...current.config},
+            listedModels: current.listedModels ?? null,
+        };
+        await this.refreshGatewayListing(refreshed, true);
+        this.gatewayConfig = refreshed;
+        return refreshed.listedModels ?? null;
+    }
+
+    private getCachedGatewayListedModels(): GatewayModelIds | null {
         return this.gatewayConfigSource === "acpProviders" ? this.gatewayConfig?.listedModels ?? null : null;
     }
 
     /** Whether {@link fetchAvailableModels} narrows the models to a `providers/set` gateway's listing. */
     private isNarrowedByGateway(): boolean {
-        return this.getGatewayListedModels() !== null;
+        return this.getCachedGatewayListedModels() !== null;
     }
 
 }
@@ -1785,8 +1820,10 @@ export interface GatewayConfig {
         experimental_bearer_token?: string,
         max_output_tokens?: number,
     };
-    /** The models a `providers/set` gateway lists; `null` when it was not listed or the listing failed. */
+    /** The models a `providers/set` gateway lists; `null` means no catalog filter. */
     listedModels?: GatewayModelIds | null;
+    /** Present only after Harness confirms the policy context for this listing. */
+    listingPolicyContext?: string;
 }
 
 type GatewayRoutingParams = {

@@ -160,7 +160,7 @@ process.stdout.write(out, () => process.exit(1));
 
     it("starts a new child with the startup arguments of the first one", async () => {
         const initial = fakeAppServer();
-        const startupArgs = ["app-server", "-c", "hooks={}"];
+        const startupArgs = ["app-server", "--acp-provider-selection-deferred", "-c", "hooks={}"];
         const state = {connection: initial.connection, codexPath: "/bin/codex", appServerStartupArgs: startupArgs, stderr: ""};
         const spawner = fakeSpawner();
         const supervisor = new CodexAppServerSupervisor(state, spawner.spawn, FAST);

@@ -13,6 +13,8 @@ export interface MockResponsesServer {
     readonly baseUrl: string;
     /** Bodies of every request Codex sent, in order; shows what Codex passed back to the model. */
     readonly requests: unknown[];
+    /** Raw targets of gateway model-list requests. */
+    readonly modelListUrls: string[];
     /** Requests with no scripted reply (answered 400/404): Codex did something the test didn't script. */
     readonly unexpectedRequests: number;
     /** Queues replies built with `textResponse`, `execCommandResponse` or `applyPatchResponse`. */
@@ -38,10 +40,17 @@ export async function startMockResponsesServer(): Promise<MockResponsesServer> {
     let errorResponse: MockErrorResponse | null = null;
     let responseHandler: ResponseHandler | undefined;
     const requests: unknown[] = [];
+    const modelListUrls: string[] = [];
     let unexpectedRequests = 0;
     let requestCount = 0;
 
     const server = http.createServer((req, res) => {
+        if (req.method === "GET" && (req.url ?? "").split("?")[0]!.endsWith("/models")) {
+            modelListUrls.push(req.url ?? "");
+            res.writeHead(200, {"content-type": "application/json"});
+            res.end(JSON.stringify({data: [{id: "gpt-5.5"}]}));
+            return;
+        }
         let body = "";
         req.on("data", (chunk) => body += chunk);
         req.on("end", async () => {
@@ -84,6 +93,7 @@ export async function startMockResponsesServer(): Promise<MockResponsesServer> {
     return {
         baseUrl: `http://127.0.0.1:${port}/v1`,
         requests,
+        modelListUrls,
         get unexpectedRequests() {
             return unexpectedRequests;
         },

@@ -11,9 +11,9 @@ export type PreparedCodexHookConfig = {
  * Codex validates the value itself: malformed hooks stop App Server at startup, and `initialize` reports its stderr.
  */
 export function prepareCodexHookConfig(config?: JsonObject): PreparedCodexHookConfig {
-    if (config?.["hooks"] === undefined) return {sessionConfig: config, appServerStartupArgs: ["app-server"]};
+    if (config?.["hooks"] === undefined) return {sessionConfig: config, appServerStartupArgs: ["app-server", "--acp-provider-selection-deferred"]};
     const {hooks, ...sessionConfig} = config;
-    return {sessionConfig, appServerStartupArgs: ["app-server", "-c", `hooks=${toToml(hooks)}`]};
+    return {sessionConfig, appServerStartupArgs: ["app-server", "--acp-provider-selection-deferred", "-c", `hooks=${toToml(hooks)}`]};
 }
 
 // JSON strings, numbers, booleans, and arrays are already valid TOML; only objects need `key = value` syntax.

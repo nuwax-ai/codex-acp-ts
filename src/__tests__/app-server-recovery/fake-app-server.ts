@@ -4,6 +4,16 @@ import {vi} from "vitest";
 import type {MessageConnection} from "vscode-jsonrpc/node";
 import {ResponseError, ErrorCodes, ConnectionError, ConnectionErrors} from "vscode-jsonrpc/node";
 import type {CodexConnection} from "../../CodexJsonRpcConnection";
+import {getStubbedGatewayModelIds} from "../acp-test-utils";
+
+function defaultModelDiscoveryAnswer(method: string): unknown {
+    if (method === "modelProvider/models/context") return {policyContext: "test-policy"};
+    if (method === "modelProvider/models/list") {
+        const modelIds = getStubbedGatewayModelIds();
+        return {models: modelIds === null ? null : [...modelIds], policyContext: "test-policy"};
+    }
+    return undefined;
+}
 
 let nextPid = 1000;
 
@@ -67,7 +77,9 @@ export class FakeConnection {
             }
             this.requests.push({method, params});
             return new Promise((resolve, reject) => {
-                const answer = this.answer(method, params);
+                const modelDiscoveryAnswer = defaultModelDiscoveryAnswer(method);
+                const configuredAnswer = modelDiscoveryAnswer === undefined ? this.answer(method, params) : modelDiscoveryAnswer;
+                const answer = configuredAnswer !== undefined ? configuredAnswer : undefined;
                 if (answer !== undefined) {
                     if (answer instanceof Error) reject(answer);
                     else resolve(answer);

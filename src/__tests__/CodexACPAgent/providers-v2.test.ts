@@ -6,7 +6,7 @@ import {CodexAcpServer} from '../../CodexAcpServer';
 import {CodexAcpClient, OPENAI_PROVIDER_ID} from '../../CodexAcpClient';
 import {CodexAppServerClient} from '../../CodexAppServerClient';
 import {createMockConnections} from './test-utils';
-import {stubGatewayModelListing} from '../acp-test-utils';
+import {getStubbedGatewayModelIds, stubGatewayModelListing} from '../acp-test-utils';
 
 type ProtocolVersion = "v1" | "v2";
 
@@ -16,7 +16,14 @@ type ProtocolVersion = "v1" | "v2";
  */
 function connectClient(version: ProtocolVersion) {
     const mocks = createMockConnections();
-    mocks.mockCodexConnection.sendRequest.mockResolvedValue({});
+    mocks.mockCodexConnection.sendRequest.mockImplementation(async (method: string) => {
+        if (method === "modelProvider/models/context") return {policyContext: "test-policy"};
+        if (method === "modelProvider/models/list") {
+            const modelIds = getStubbedGatewayModelIds();
+            return {models: modelIds === null ? null : [...modelIds], policyContext: "test-policy"};
+        }
+        return {};
+    });
     const codexAcpClient = new CodexAcpClient(new CodexAppServerClient(mocks.mockCodexConnection as any));
     const router = createAcpAgentRouter((connection) => new CodexAcpServer(connection, codexAcpClient));
     const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();

@@ -2394,7 +2394,9 @@ export class CodexAcpServer {
             return { };
         }
         this.appliedProviderRequest = request;
-        if (this.codexAcpClient.hasProviderRouting(gatewayConfig) && !this.providerUpdateFailed) {
+        if (this.codexAcpClient.hasProviderRouting(gatewayConfig)
+            && gatewayConfig.listingPolicyContext !== undefined
+            && !this.providerUpdateFailed) {
             // The same routing again needs no restart. A restart would lose every session that Codex has not
             // persisted yet (no model turn). An update in flight that applies this routing still has to finish.
             logger.log("providers/set unchanged: the app-server is not restarted");
@@ -2404,6 +2406,9 @@ export class CodexAcpServer {
         this.codexAcpClient.setProvider(gatewayConfig);
         // The restarted app-server takes the listing too and does not list the models again.
         await this.enqueueProviderUpdate((client) => client.setProvider(gatewayConfig));
+        if (gatewayConfig.listingPolicyContext === undefined) {
+            await this.codexAcpClient.refreshGatewayListing(gatewayConfig, false);
+        }
         return { };
     }
 

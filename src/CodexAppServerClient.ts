@@ -35,6 +35,9 @@ import type {
     McpServerStatusUpdatedNotification,
     ModelListParams,
     ModelListResponse,
+    ModelProviderModelsContextResponse,
+    ModelProviderModelsListParams,
+    ModelProviderModelsListResponse,
     ReviewStartParams,
     ReviewStartResponse,
     SkillsExtraRootsSetParams,
@@ -1025,6 +1028,14 @@ export class CodexAppServerClient {
 
     async listModels(params: ModelListParams): Promise<ModelListResponse> {
         return await this.sendRequest({ method: "model/list", params });
+    }
+
+    async modelProviderModelsContext(): Promise<ModelProviderModelsContextResponse> {
+        return await this.sendRequest({method: "modelProvider/models/context", params: undefined});
+    }
+
+    async modelProviderModelsList(params: ModelProviderModelsListParams): Promise<ModelProviderModelsListResponse> {
+        return await this.sendRequest({method: "modelProvider/models/list", params});
     }
 
     async skillsExtraRootsSet(params: SkillsExtraRootsSetParams): Promise<void> {

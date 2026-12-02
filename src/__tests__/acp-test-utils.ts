@@ -358,6 +358,12 @@ export function createCodexMockTestFixture(
         vi.spyOn(baseFixture.getCodexAcpAgent() as any, "restartCodexClient")
             .mockImplementation(restartCodexClient);
     }
+    const appServer = baseFixture.getCodexAppServerClient();
+    vi.spyOn(appServer, "modelProviderModelsContext").mockResolvedValue({policyContext: "test-policy"});
+    vi.spyOn(appServer, "modelProviderModelsList").mockResolvedValue({
+        models: stubbedGatewayModelIds === null ? null : [...stubbedGatewayModelIds],
+        policyContext: "test-policy",
+    });
 
     return {
         ...baseFixture,
@@ -619,11 +625,21 @@ export function createTestEventHandler(
  * Answers the gateway model listing of every `providers/set` in the file with `modelIds`, so its tests never reach
  * the network. A failed listing would fail `providers/set`, and an empty one would leave the sessions no model.
  */
+let stubbedGatewayModelIds: string[] | null = null;
+
+export function getStubbedGatewayModelIds(): string[] | null {
+    return stubbedGatewayModelIds;
+}
+
 export function stubGatewayModelListing(modelIds: string[]): void {
     beforeEach(() => {
-        vi.stubGlobal("fetch", vi.fn(async () => Response.json({object: "list", data: modelIds.map(id => ({id}))})));
+        stubbedGatewayModelIds = modelIds;
+        vi.stubGlobal("fetch", vi.fn(() => {
+            throw new Error("gateway model discovery must use app-server RPC, not fetch");
+        }));
     });
     afterEach(() => {
+        stubbedGatewayModelIds = null;
         vi.unstubAllGlobals();
     });
 }

@@ -8,7 +8,7 @@ import {CodexAppServerClient} from '../../CodexAppServerClient';
 import type {ServerNotification} from '../../app-server';
 import type {Thread, ThreadItem, Turn, TurnStatus} from '../../app-server/v2';
 import type {McpStartupResult} from '../../mcp/McpStartupTracker';
-import {createTestModel} from '../acp-test-utils';
+import {createTestModel, getStubbedGatewayModelIds} from '../acp-test-utils';
 import {createMockConnections} from './test-utils';
 import {checkV2SessionUpdate} from './v2-session-update-guard';
 
@@ -177,6 +177,11 @@ export async function connectSession(protocolVersion: 1 | 2 = 2, options: {
         turn: createTurn("inProgress", `turn-${turnStartParams.length}`),
     });
     mocks.mockCodexConnection.sendRequest.mockImplementation(async (method: string, params?: any) => {
+        if (method === "modelProvider/models/context") return {policyContext: "test-policy"};
+        if (method === "modelProvider/models/list") {
+            const modelIds = getStubbedGatewayModelIds();
+            return {models: modelIds === null ? null : [...modelIds], policyContext: "test-policy"};
+        }
         // The session title is generated on a separate ephemeral thread; keep it out of the way.
         if (method === "thread/start" && params?.ephemeral) {
             return {thread: {...createThread(), id: titleThreadId, ephemeral: true}};
@@ -406,6 +411,11 @@ export function createReplacementCodexAcpClient(): {
         turn: createTurn("inProgress", `replacement-turn-${turnStartParams.length}`),
     });
     mocks.mockCodexConnection.sendRequest.mockImplementation(async (method: string, params?: any) => {
+        if (method === "modelProvider/models/context") return {policyContext: "test-policy"};
+        if (method === "modelProvider/models/list") {
+            const modelIds = getStubbedGatewayModelIds();
+            return {models: modelIds === null ? null : [...modelIds], policyContext: "test-policy"};
+        }
         if (method !== "turn/start") {
             return codexResponse(method);
         }

@@ -340,6 +340,9 @@ export type { ModelProviderConfigWriteResponse } from "./ModelProviderConfigWrit
 export type { ModelProviderError } from "./ModelProviderError";
 export type { ModelProviderListParams } from "./ModelProviderListParams";
 export type { ModelProviderListResponse } from "./ModelProviderListResponse";
+export type { ModelProviderModelsContextResponse } from "./ModelProviderModelsContextResponse";
+export type { ModelProviderModelsListParams } from "./ModelProviderModelsListParams";
+export type { ModelProviderModelsListResponse } from "./ModelProviderModelsListResponse";
 export type { ModelProviderSummary } from "./ModelProviderSummary";
 export type { ModelRerouteReason } from "./ModelRerouteReason";
 export type { ModelReroutedNotification } from "./ModelReroutedNotification";

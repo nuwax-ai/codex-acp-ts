@@ -1,11 +1,47 @@
-import type {Model} from "./app-server/v2";
-import {logger} from "./Logger";
-
-const LIST_TIMEOUT_MS = 10_000;
-const MAX_REPORTED_BODY_CHARS = 500;
+import type { Model } from "./app-server/v2";
+import type {
+    ModelProviderModelsContextResponse,
+    ModelProviderModelsListParams,
+    ModelProviderModelsListResponse,
+} from "./app-server/v2";
+import { logger } from "./Logger";
 
 /** The ids of the models a gateway lists, normalized by {@link normalizeModelId}. */
 export type GatewayModelIds = ReadonlySet<string>;
+
+export interface GatewayModelListing {
+    /** Null when the gateway answers 4xx and the models are not narrowed. */
+    models: GatewayModelIds | null;
+    /** The effective Harness policy under which this listing was obtained. */
+    policyContext: string;
+}
+
+export async function readGatewayPolicyContext(client: GatewayModelDiscoveryClient): Promise<string> {
+    try {
+        const response = await client.modelProviderModelsContext();
+        if (typeof response.policyContext !== "string" || response.policyContext.length === 0) {
+            throw new Error("the Harness returned an empty policy context");
+        }
+        return response.policyContext;
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("Method not found") || message.includes("-32601")) {
+            throw new GatewayListingError("Model discovery policy context is unavailable; upgrade nuwax-harness");
+        }
+        throw new GatewayListingError(`Model discovery policy context failed through the Harness: ${message}`);
+    }
+}
+
+export function isGatewayDiscoveryConnectionLoss(error: unknown): boolean {
+    return error instanceof GatewayListingError
+        && /connection is disposed|transport closed|connection closed/i.test(error.message);
+}
+
+/** A policy-aware app-server connection used only for gateway model discovery. */
+export interface GatewayModelDiscoveryClient {
+    modelProviderModelsContext(): Promise<ModelProviderModelsContextResponse>;
+    modelProviderModelsList(params: ModelProviderModelsListParams): Promise<ModelProviderModelsListResponse>;
+}
 
 /**
  * A gateway model listing that failed: a network error, a status other than 2xx or 4xx, a malformed body, or the timeout.
@@ -16,91 +52,65 @@ export class GatewayListingError extends Error {
 }
 
 /**
- * Lists the models of an OpenAI-compatible gateway: `GET {baseUrl}/models` with the headers Codex sends to it.
- * Returns `null` when the gateway answers 4xx: it has no listing, and nothing is narrowed.
- * Throws a {@link GatewayListingError} when the listing fails.
+ * Lists candidate gateway models through Harness, before the routing is applied.
+ * Harness authorizes and sends the request under the effective application network policy.
  */
 export async function listGatewayModels(
+    client: GatewayModelDiscoveryClient,
     baseUrl: string,
     headers: Record<string, string>,
-): Promise<GatewayModelIds | null> {
-    // Build the listing URL structurally: a base like `http://gw/v1?key=1` used to
-    // string-concatenate into `http://gw/v1?key=1/models`, pushing the protocol
-    // path into the query value. Mutating `pathname` keeps the configured query.
+): Promise<GatewayModelListing> {
     const parsedUrl = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
-    if (parsedUrl) {
-        parsedUrl.pathname = `${parsedUrl.pathname.replace(/\/+$/, "")}/models`;
+    const path = parsedUrl ? `${parsedUrl.pathname.replace(/\/+$/, "")}/models` : baseUrl;
+    if (!parsedUrl || !["http:", "https:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+        logger.log("[WARN] The gateway model listing failed", {
+            path,
+            reason: "invalid or credentialed base URL",
+        });
+        throw new GatewayListingError(
+            `Model listing GET ${path} failed: the base URL is invalid or carries credentials`,
+        );
     }
-    const url = parsedUrl ? parsedUrl.toString() : `${baseUrl.replace(/\/+$/, "")}/models`;
-    const path = parsedUrl?.pathname ?? url;
-    if (parsedUrl?.username || parsedUrl?.password) {
-        // Node's fetch refuses such a URL, with a message that holds the credentials.
-        logger.log("[WARN] The gateway model listing failed", {path, reason: "the base URL carries credentials"});
-        throw new GatewayListingError(`Model listing GET ${path} failed: the base URL carries credentials`);
-    }
-    const failure = (reason: string, details: Record<string, unknown>): GatewayListingError => {
-        logger.log("[WARN] The gateway model listing failed", {url, reason, ...details});
-        return new GatewayListingError(`Model listing GET ${path} ${reason}`);
-    };
-    const requestHeaders = {...headers, "Accept": "application/json"};
+    const requestHeaders = { ...headers, Accept: "application/json" };
     for (const [name, value] of Object.entries(requestHeaders)) {
-        // Node's fetch names an invalid header by its value, so check each header first.
         try {
             new Headers([[name, value]]);
         } catch {
-            throw failure(`failed: the header "${name}" is invalid`, {});
+            throw new GatewayListingError(`Model listing GET ${path} failed: the header "${name}" is invalid`);
         }
     }
-    let response: Response;
-    let body: string;
+    let response: ModelProviderModelsListResponse;
     try {
-        // Never follow a redirect. Node's fetch follows 3xx by default and keeps
-        // non-standard custom headers (the provider's `X-Api-Key`) on the new
-        // origin, so a gateway answering 307 handed the credential to a host the
-        // operator never configured. A 3xx here is treated as a failed listing.
-        response = await fetch(url, {
-            method: "GET",
+        response = await client.modelProviderModelsList({
+            baseUrl,
             headers: requestHeaders,
-            redirect: "manual",
-            signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
         });
-        body = await response.text();
     } catch (error) {
-        throw failure(`failed: ${error instanceof Error ? error.message : String(error)}`, {});
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("Method not found") || message.includes("-32601")) {
+            throw new GatewayListingError(
+                `Model listing GET ${path} failed: this Harness lacks policy-aware model discovery; upgrade nuwax-harness`,
+            );
+        }
+        throw new GatewayListingError(`Model listing GET ${path} failed through the Harness: ${message}`);
     }
-    if (response.status >= 300 && response.status < 400) {
-        throw failure(`was redirected (HTTP ${response.status}); redirects are not followed`, {
-            status: response.status,
+    if (response.models === null) {
+        logger.log("The gateway has no model listing; models are not narrowed", {
+            path,
         });
+        return { models: null, policyContext: response.policyContext };
     }
-    if (response.status >= 400 && response.status < 500) {
-        logger.log("The gateway has no model listing; models are not narrowed", {path, status: response.status});
-        return null;
+    if (!Array.isArray(response.models) || response.models.some((id) => typeof id !== "string" || id.length === 0)) {
+        throw new GatewayListingError(`Model listing GET ${path} returned a malformed body`);
     }
-    if (!response.ok) {
-        throw failure(`returned ${response.status}: ${body.slice(0, MAX_REPORTED_BODY_CHARS)}`, {status: response.status});
-    }
-    let ids: string[] | null;
-    try {
-        ids = readModelIds(JSON.parse(body));
-    } catch {
-        ids = null;
-    }
-    if (ids === null) {
-        throw failure("returned a malformed body", {});
-    }
-    logger.log("The gateway listed its models", {url, models: ids});
-    return new Set(ids.map(normalizeModelId));
-}
-
-function readModelIds(body: unknown): string[] | null {
-    if (typeof body !== "object" || body === null) return null;
-    const data = (body as {data?: unknown}).data;
-    if (!Array.isArray(data)) return null;
-    const ids = data
-        .map(entry => typeof entry === "object" && entry !== null ? (entry as {id?: unknown}).id : undefined)
-        .filter((id): id is string => typeof id === "string" && id.length > 0);
-    return ids.length === data.length ? ids : null;
+    logger.log("The Harness listed the gateway models", {
+        path,
+        models: response.models,
+    });
+    return {
+        models: new Set(response.models.map(normalizeModelId)),
+        policyContext: response.policyContext,
+    };
 }
 
 /** Lower case, without a date suffix: `GPT-5-2025-08-07` and `gpt-5-20250807` are both `gpt-5`. */
@@ -123,15 +133,18 @@ export function isListedModelId(modelId: string, listed: GatewayModelIds): boole
  * A gateway that lists none of them leaves no model: the session then offers none.
  */
 export function narrowToListedModels(models: Model[], listed: GatewayModelIds): Model[] {
-    const narrowed = models.filter(model => isListedModel(model, listed));
+    const narrowed = models.filter((model) => isListedModel(model, listed));
     if (narrowed.length === 0) {
         logger.log("[WARN] The gateway lists none of the known models; no model is available", {
-            codexModels: models.map(model => model.id),
+            codexModels: models.map((model) => model.id),
         });
         return [];
     }
-    const defaultIndex = Math.max(0, narrowed.findIndex(model => model.isDefault));
-    return narrowed.map((model, index) => model.isDefault === (index === defaultIndex)
-        ? model
-        : {...model, isDefault: index === defaultIndex});
+    const defaultIndex = Math.max(
+        0,
+        narrowed.findIndex((model) => model.isDefault),
+    );
+    return narrowed.map((model, index) =>
+        model.isDefault === (index === defaultIndex) ? model : { ...model, isDefault: index === defaultIndex },
+    );
 }
