@@ -37,6 +37,12 @@ ignored it is repealed): aliases are consumed into the gateway entry and strippe
 environment, so the harness CLI's own `NUWAX_*` startup group never sees orphan variables through this path.
 For a user-facing walkthrough (adapter and CLI, with per-provider setup examples), see [my-docs/usage-guide.md](my-docs/usage-guide.md).
 
+The app-server starts with `--acp-provider-selection-deferred`, including after supervisor restarts.
+Before a route is selected, a leftover OpenAI login does not trigger the default ChatGPT managed-config
+loader. An explicit enterprise `requirements.config_server` or OpenAI login keeps its existing path.
+Implicit Apps, remote plugins, and Git attribution also require the active session to use first-party
+auth and the Harness `NUWAX_OPENAI_EGRESS` opt-in.
+
 | Variable | Purpose |
 | --- | --- |
 | `CODEX_BASE_URL` | Full http(s) base URL of the platform. Setting it enables the environment gateway. Keep credentials out of the URL user info and pass the key through `CODEX_API_KEY` instead. |
@@ -356,7 +362,11 @@ JSON-RPC batches. Parent setup operations serialize without waiting on each othe
 #### Models of a `providers/set` gateway
 
 `providers/set` lists the models of the gateway (`GET {baseUrl}/models`, with the headers Codex sends to it)
-before it responds. The models reported to the client are then only the Codex models whose `model` or `id` the
+before it responds. Harness sends the request through `modelProvider/models/list` under the effective
+application network policy; the adapter never falls back to Node `fetch`. The cache key includes both the
+provider configuration and the policy fingerprint from `modelProvider/models/context`, so credential rotation,
+policy changes, and supervisor restarts revalidate the listing. An older engine without these RPCs produces an
+actionable upgrade error. The models reported to the client are then only the Codex models whose `model` or `id` the
 gateway lists, matched without case and date suffix. A session whose thread model the gateway does not list uses
 the default of these models; a thread model that the gateway lists but Codex does not know is kept. A gateway that
 lists none of the Codex models leaves no model option at all, and the session keeps the thread's model as current.
