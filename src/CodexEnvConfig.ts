@@ -202,6 +202,9 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
         wireApi,
         providerName,
         hasApiKey: !!apiKey,
+        // Fork (2026-12-03) 诊断：确认引擎输出上限有没有从环境变量转进 provider。
+        // null 表示没收到（引擎会退回"窗口一半"）。
+        maxOutputTokens: maxOutputTokens ?? null,
     });
 
     return {
