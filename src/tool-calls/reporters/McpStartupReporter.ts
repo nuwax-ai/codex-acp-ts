@@ -1,3 +1,4 @@
+import {logger} from "../../Logger";
 import {randomUUID} from "node:crypto";
 // The tracker's result replaced the protocol's `mcpStartupComplete` event, which
 // later engines no longer publish; the shape is the same.
@@ -15,6 +16,14 @@ export class McpStartupReporter {
     }
 
     static failures(event: McpStartupResult): ToolFacts[] {
+        // 诊断（2026-12-03）：记录整份启动结果，用来判断 cancelled 是「会话提前释放」
+        // 还是「publish=false 主动放弃」——单看 UI 上的三条失败无法区分。
+        logger.log("[McpStartup:trace] report", {
+            cancelled: event.cancelled,
+            failed: event.failed.map(server => server.server),
+            // ready 不在 failures 的入参里时会是 undefined，保持原样即可
+            hasCancelled: event.cancelled.length > 0,
+        });
         return [
             ...event.failed.map(server => failure(
                 server.server,

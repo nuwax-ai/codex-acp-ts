@@ -73,6 +73,14 @@ export class McpSessionStartup {
         options: McpSessionStartupOptions,
     ): Promise<void> | null {
         const pendingStartup = this.createPendingSession(sessionId, mcpServers, afterVersion, options.skippedServers ?? []);
+        // 诊断（2026-12-03）：记录启动开始，与下面的 close/publishOrAbort 对照即可判断
+        // cancelled 是「会话提前关闭」还是「publish=false 主动放弃」。
+        logger.log("[McpStartup:trace] begin", {
+            sessionId,
+            servers: pendingStartup.requestedServers.size,
+            publish: options.publish,
+            awaitTimeoutMs: options.awaitTimeoutMs ?? null,
+        });
         if (options.publish) {
             this.pendingSessions.set(sessionId, pendingStartup);
         }
@@ -92,6 +100,11 @@ export class McpSessionStartup {
 
     /** Stops the startup wait and the sign-in of the session. */
     close(sessionId: string): void {
+        // 诊断（2026-12-03）：close 是 cancelled 的两条来源之一，记录是否真的有待启动会话。
+        logger.log("[McpStartup:trace] close", {
+            sessionId,
+            pending: this.pendingSessions.has(sessionId),
+        });
         this.pendingSessions.get(sessionId)?.abort.abort();
         this.pendingSessions.delete(sessionId);
     }
@@ -105,6 +118,8 @@ export class McpSessionStartup {
     }
 
     private publishOrAbort(sessionId: string, pendingStartup: PendingMcpStartupSession, publish: boolean): void {
+        // 诊断（2026-12-03）：publish=false 会直接 abort 并让这些 server 进入 cancelled。
+        logger.log("[McpStartup:trace] publishOrAbort", {sessionId, publish});
         if (publish) {
             this.publishAsync(sessionId);
         } else {
