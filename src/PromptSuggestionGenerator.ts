@@ -1,6 +1,6 @@
 import type {CodexAppServerClient} from "./CodexAppServerClient";
 import type {Turn} from "./app-server/v2";
-import {TITLE_MODEL} from "./TitleGenerator";
+import {type AuxiliaryModelRouting, snapshotAuxiliaryModelRouting} from "./TitleGenerator";
 
 /** The `_meta` key the suggestion travels under. It names no vendor and sits outside `jetbrains.air`. */
 export const PROMPT_SUGGESTIONS_META_KEY = "promptSuggestions";
@@ -57,6 +57,7 @@ export class PromptSuggestionGenerator {
         private client: CodexAppServerClient,
         private readonly cwd: string,
         private readonly publish: PublishPromptSuggestion,
+        private readonly getModelRouting: () => AuxiliaryModelRouting,
     ) {}
 
     /** Fire-and-forget hook, called after a turn ends normally. A newer turn or {@link invalidate} drops its result. */
@@ -96,13 +97,15 @@ export class PromptSuggestionGenerator {
         // `project_doc_max_bytes: 0` is meant to keep AGENTS.md out of the context.
         // The app-server a generation starts on ends it, see `rebindAppServer`.
         const client = this.client;
+        const {modelProvider, model, usesTitleModel, config} = snapshotAuxiliaryModelRouting(this.getModelRouting());
         const {thread} = await client.threadStart({
             cwd: this.cwd,
             ephemeral: true,
             sandbox: "read-only",
             approvalPolicy: "never",
             baseInstructions: BASE_INSTRUCTIONS,
-            config: {project_doc_max_bytes: 0},
+            modelProvider,
+            config: {...config, project_doc_max_bytes: 0},
         });
         try {
             const result = await client.runTurn({
@@ -113,8 +116,8 @@ export class PromptSuggestionGenerator {
                     text_elements: [],
                 }],
                 outputSchema: OUTPUT_SCHEMA,
-                model: TITLE_MODEL,
-                effort: SUGGESTION_EFFORT,
+                model,
+                ...(usesTitleModel ? {effort: SUGGESTION_EFFORT} : {}),
             });
 
             if (generation !== this.generation) return;

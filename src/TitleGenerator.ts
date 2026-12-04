@@ -4,6 +4,23 @@ import type { ThreadStartParams, Turn } from "./app-server/v2";
 // Use cheap model to generate a title
 export const TITLE_MODEL = "gpt-5.6-luna";
 
+export type AuxiliaryModelRouting = {
+    provider: string | null;
+    model: string;
+    config?: ThreadStartParams["config"];
+};
+
+export function snapshotAuxiliaryModelRouting({provider, model, config}: AuxiliaryModelRouting) {
+    const usesTitleModel = config === undefined && (provider === null || provider === "openai" ||
+        provider === "amazon-bedrock" || provider === "amazon-bedrock-runtime");
+    return {
+        modelProvider: provider,
+        model: usesTitleModel ? TITLE_MODEL : model,
+        usesTitleModel,
+        config: config === undefined ? undefined : structuredClone(config),
+    };
+}
+
 // thread/name/set acks once Codex accepts the rename, but the thread/name/updated
 // notification that echoes it back to the client can lag behind that ack. Cap how
 // long generateAndPersist waits for the echo before giving up on it.
@@ -46,7 +63,7 @@ export class TitleGenerator {
         private readonly mainThreadId: string,
         private readonly cwd: string,
         private readonly getSessionTitleSource: () => string,
-        private readonly getModelRouting: () => { provider: string | null; model: string; config?: ThreadStartParams["config"] },
+        private readonly getModelRouting: () => AuxiliaryModelRouting,
         private readonly serializeTitleWrite: SerializeTitleWrite = runTitleWriteNow,
     ) {}
 
@@ -134,19 +151,14 @@ export class TitleGenerator {
 
         // Capture routing before starting the hidden thread: a model switch
         // while thread/start is in flight must not change this title request.
-        const { provider, model: activeModel, config: providerConfig } = this.getModelRouting();
-        const config = providerConfig === undefined ? undefined : structuredClone(providerConfig);
-        // An explicit provider definition can replace even the built-in OpenAI id.
-        const model = config === undefined && (provider === null || provider === "openai" ||
-            provider === "amazon-bedrock" || provider === "amazon-bedrock-runtime")
-            ? TITLE_MODEL : activeModel;
+        const {modelProvider, model, config} = snapshotAuxiliaryModelRouting(this.getModelRouting());
 
         // Ephemeral thread: not persisted to disk, not visible in thread list,
         // but goes through the same auth layer as the main session.
         const { thread: epThread } = await this.client.threadStart({
             cwd: this.cwd,
             ephemeral: true,
-            modelProvider: provider,
+            modelProvider,
             ...(config === undefined ? {} : {config}),
         });
 

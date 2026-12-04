@@ -21,7 +21,7 @@ naming both variables). Variables without the codex namespace (`OPENAI_API_KEY`,
 - `APP_SERVER_LOGS` - directory for adapter logs. `CODEX_LOG_DIR` (alias `NUWAX_LOG_DIR`) is the fallback when this is unset.
 - `CODEX_ACP_APP_SERVER_CRASH_LIMIT` - how many crashes of the Codex app-server in the crash window stop its automatic restart (default `5`). Alias `NUWAX_ACP_APP_SERVER_CRASH_LIMIT`.
 - `CODEX_ACP_APP_SERVER_CRASH_WINDOW_MS` - the crash window in milliseconds (default `300000`, 5 minutes). Alias `NUWAX_ACP_APP_SERVER_CRASH_WINDOW_MS`.
-- `CODEX_ACP_PROMPT_SUGGESTIONS` - set to `false` to turn off the predicted follow-up prompt for AIR. It costs one extra model call per turn.
+- `CODEX_ACP_PROMPT_SUGGESTIONS` - set to `false` to turn off the predicted follow-up prompt for AIR. It adds an inference call per completed turn and uses the active session provider and its routing configuration.
 
 #### Environment gateway (`CODEX_*`)
 

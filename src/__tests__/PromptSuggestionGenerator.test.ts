@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import {PromptSuggestionGenerator, promptSuggestionsEnabled} from "../PromptSuggestionGenerator";
-import {TITLE_MODEL} from "../TitleGenerator";
+import {type AuxiliaryModelRouting, TITLE_MODEL} from "../TitleGenerator";
 import type {CodexAppServerClient} from "../CodexAppServerClient";
 import {deferred} from "./acp-test-utils";
 
@@ -10,12 +10,15 @@ function suggestionTurn(text: string): TurnResult {
     return {turn: {items: [{type: "agentMessage", text: JSON.stringify({suggestion: text})}]}};
 }
 
-function createGenerator(runTurn: ReturnType<typeof vi.fn>) {
+function createGenerator(
+    runTurn: ReturnType<typeof vi.fn>,
+    getModelRouting: () => AuxiliaryModelRouting = () => ({provider: "openai", model: "gpt-5.5"}),
+) {
     const publish = vi.fn().mockResolvedValue(undefined);
     const threadStart = vi.fn().mockResolvedValue({thread: {id: "ephemeral"}});
     const threadUnsubscribe = vi.fn().mockResolvedValue({status: "unsubscribed"});
     const client = {threadStart, runTurn, threadUnsubscribe} as unknown as CodexAppServerClient;
-    return {generator: new PromptSuggestionGenerator(client, "/test/cwd", publish), publish, threadStart, runTurn, threadUnsubscribe};
+    return {generator: new PromptSuggestionGenerator(client, "/test/cwd", publish, getModelRouting), publish, threadStart, runTurn, threadUnsubscribe};
 }
 
 async function flush() {
@@ -36,11 +39,30 @@ describe("PromptSuggestionGenerator", () => {
             sandbox: "read-only",
             approvalPolicy: "never",
             baseInstructions: expect.stringContaining("Never call tools"),
+            modelProvider: "openai",
             config: {project_doc_max_bytes: 0},
         });
         expect(runTurn.mock.calls[0]![0]).toMatchObject({threadId: "ephemeral", model: TITLE_MODEL, effort: "low"});
         expect(runTurn.mock.calls[0]![0].input[0].text).toContain("fix the bug");
         expect(runTurn.mock.calls[0]![0].input[0].text).toContain("Fixed it.");
+    });
+
+    it("keeps the session's explicit gateway even when it overrides the OpenAI id", async () => {
+        const config = {model_providers: {openai: {base_url: "https://gateway.example/v1"}}};
+        const {generator, threadStart, runTurn, publish} = createGenerator(
+            vi.fn().mockResolvedValue(suggestionTurn("Continue")),
+            () => ({provider: "openai", model: "vendor-model", config}),
+        );
+        generator.onTurnCompleted("prompt", "answer");
+        config.model_providers.openai.base_url = "https://changed.example/v1";
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledWith("Continue"));
+
+        expect(threadStart).toHaveBeenCalledWith(expect.objectContaining({
+            modelProvider: "openai",
+            config: {model_providers: {openai: {base_url: "https://gateway.example/v1"}}, project_doc_max_bytes: 0},
+        }));
+        expect(runTurn.mock.calls[0]![0]).toMatchObject({model: "vendor-model"});
+        expect(runTurn.mock.calls[0]![0]).not.toHaveProperty("effort");
     });
 
     /** The ephemeral thread is released after a successful turn, and a failing unsubscribe keeps the suggestion. */

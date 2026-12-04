@@ -1493,11 +1493,7 @@ export class CodexAcpServer {
             sessionId,
             sessionState.cwd,
             () => sessionState.sessionTitleSource,
-            () => ({
-                provider: sessionState.authProvider,
-                model: ModelId.fromString(sessionState.currentModelId).model,
-                config: this.codexAcpClient.getModelProviderOverrides(sessionState.authProvider),
-            }),
+            () => this.auxiliaryModelRouting(sessionState),
             this.sessionIndex.titleWriter(sessionId),
         );
         sessionState.promptSuggestions = this.createPromptSuggestions(sessionState);
@@ -3798,11 +3794,7 @@ export class CodexAcpServer {
             sessionId,
             sessionState.cwd,
             () => sessionState.sessionTitleSource,
-            () => ({
-                provider: sessionState.authProvider,
-                model: ModelId.fromString(sessionState.currentModelId).model,
-                config: this.codexAcpClient.getModelProviderOverrides(sessionState.authProvider),
-            }),
+            () => this.auxiliaryModelRouting(sessionState),
             this.sessionIndex.titleWriter(sessionId),
         );
         sessionState.promptSuggestions = this.createPromptSuggestions(sessionState);
@@ -4206,6 +4198,14 @@ export class CodexAcpServer {
         return null;
     }
 
+    private auxiliaryModelRouting(sessionState: SessionState) {
+        return {
+            provider: sessionState.authProvider,
+            model: ModelId.fromString(sessionState.currentModelId).model,
+            config: this.codexAcpClient.getModelProviderOverrides(sessionState.authProvider),
+        };
+    }
+
     private createPromptSuggestions(sessionState: SessionState): PromptSuggestionGenerator | undefined {
         if (!sessionState.clientCapabilities.airClient || !promptSuggestionsEnabled()) return undefined;
         return new PromptSuggestionGenerator(
@@ -4217,6 +4217,7 @@ export class CodexAcpServer {
                     _meta: promptSuggestionsMeta(text),
                 });
             },
+            () => this.auxiliaryModelRouting(sessionState),
         );
     }
 
