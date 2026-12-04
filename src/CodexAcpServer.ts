@@ -84,7 +84,7 @@ import type {
 import type {RateLimitsMap} from "./RateLimitsMap";
 import {ModelId} from "./ModelId";
 import {DEFAULT_EFFORT, isDefaultEffort} from "./ReasoningEffortDefault";
-import {isThinkingDisabled} from "./CodexEnvConfig";
+import {isThinkingDisabled, thinkingOffForModel} from "./CodexEnvConfig";
 import {normalizeSessionTitle} from "./SessionTitle";
 import {AgentMode, MODE_CONFIG_ID} from "./AgentMode";
 import {
@@ -3057,8 +3057,13 @@ export class CodexAcpServer {
             throw RequestError.invalidParams();
         }
         const currentEffort = ModelId.fromString(sessionState.currentModelId).effort;
-        const effort = findSupportedEffort(model.supportedReasoningEfforts, currentEffort)
-            ?? model.defaultReasoningEffort;
+        // Fork (2026-12-04): a route that declares its own off mechanism keeps
+        // an explicit off intent across a model switch. Falling back to the
+        // default tier here used to re-enable thinking silently.
+        const effort = currentEffort === "none" && this.routeCanTurnOff(model.id)
+            ? "none"
+            : findSupportedEffort(model.supportedReasoningEfforts, currentEffort)
+                ?? model.defaultReasoningEffort;
         this.applyModelAndEffort(sessionState, model, effort);
     }
 
@@ -3069,6 +3074,12 @@ export class CodexAcpServer {
         // default — the state a fresh session starts in.
         if (isDefaultEffort(value)) {
             sessionState.currentModelId = ModelId.withDefaultEffort(model).toString();
+            return;
+        }
+        // Fork (2026-12-04): an explicit off intent is legal on a route that
+        // declares its own mechanism even though its tier list has no `none`.
+        if (value === "none" && this.routeCanTurnOff(model)) {
+            sessionState.currentModelId = ModelId.create(model, "none").toString();
             return;
         }
         const effort = findSupportedEffort(sessionState.supportedReasoningEfforts, value);
@@ -3102,7 +3113,8 @@ export class CodexAcpServer {
         // the model and the operator's intent are both known, and name the knob
         // to fix — the engine's tier gate would otherwise reject the first
         // request with a tier list and no hint about NUWAX_DISABLE_THINKING.
-        if (effort === "none" && isThinkingDisabled() && model.supportedReasoningEfforts.length > 0
+        if (effort === "none" && isThinkingDisabled() && !this.routeCanTurnOff(model.id)
+            && model.supportedReasoningEfforts.length > 0
             && !model.supportedReasoningEfforts.some(option => option.reasoningEffort === "none")) {
             throw new Error(
                 `NUWAX_DISABLE_THINKING is set, but model \`${model.id}\` always thinks and cannot turn it off `
@@ -3114,6 +3126,17 @@ export class CodexAcpServer {
         sessionState.supportedReasoningEfforts = model.supportedReasoningEfforts;
         sessionState.supportedInputModalities = model.inputModalities;
         sessionState.currentModelSupportsFast = modelSupportsFast(model);
+    }
+
+    /**
+     * Fork (2026-12-04): whether this route declares its own way to turn
+     * thinking off — the engine then sends `chat_template_kwargs.enable_thinking
+     * = false` instead of an effort word, so an explicit off intent is legal
+     * even though the tier list has no `none`. Positive tiers stay governed by
+     * the tier list.
+     */
+    private routeCanTurnOff(modelId: string): boolean {
+        return thinkingOffForModel(modelId) !== undefined;
     }
 
     async unstable_setSessionModel(params: LegacySetSessionModelRequest): Promise<LegacySetSessionModelResponse> {
@@ -3142,6 +3165,9 @@ export class CodexAcpServer {
         let reasoningEffort: ReasoningEffort;
         if (isDefaultEffort(requestedEffort)) {
             reasoningEffort = DEFAULT_EFFORT;
+        } else if (requestedEffort === "none" && this.routeCanTurnOff(model.id)) {
+            // Fork (2026-12-04): the route's own mechanism expresses "off".
+            reasoningEffort = "none";
         } else {
             const matchedEffort = findSupportedEffort(model.supportedReasoningEfforts, requestedEffort);
             if (!matchedEffort) {

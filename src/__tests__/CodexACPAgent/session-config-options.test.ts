@@ -421,6 +421,63 @@ describe("Session config options", () => {
         expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("fast-model[high]");
     });
 
+    it("keeps an explicit off intent across a model switch when the route declares a mechanism", async () => {
+        const {fast, slow} = buildModels();
+        const {codexAcpAgent} = await createSession("fast-model[none]", [fast, slow]);
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
+        vi.stubEnv("NUWAX_THINKING_OFF", '{"slow-model":"chat_template_kwargs"}');
+
+        await codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id",
+            configId: MODEL_CONFIG_ID,
+            value: "slow-model",
+        });
+
+        // Without the mechanism this became `slow-model[low]` (thinking silently
+        // re-enabled); the declared switch keeps the off intent expressible.
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("slow-model[none]");
+    });
+
+    it("falls back to the model default when the route declares no mechanism", async () => {
+        const {fast, slow} = buildModels();
+        const {codexAcpAgent} = await createSession("fast-model[none]", [fast, slow]);
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
+
+        await codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id",
+            configId: MODEL_CONFIG_ID,
+            value: "slow-model",
+        });
+
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("slow-model[low]");
+    });
+
+    it("accepts an explicit none effort on a route with a declared mechanism only", async () => {
+        const {fast} = buildModels();
+        const {codexAcpAgent, codexAcpClient} = await createSession("fast-model[medium]", [fast]);
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
+        vi.stubEnv("NUWAX_THINKING_OFF", '{"fast-model":"chat_template_kwargs"}');
+        vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([fast]);
+
+        await codexAcpAgent.unstable_setSessionModel({
+            sessionId: "session-id",
+            modelId: "fast-model[none]",
+        });
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("fast-model[none]");
+    });
+
+    it("still refuses none without a declared mechanism", async () => {
+        const {fast} = buildModels();
+        const {codexAcpAgent, codexAcpClient} = await createSession("fast-model[medium]", [fast]);
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
+        vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([fast]);
+
+        await expect(codexAcpAgent.unstable_setSessionModel({
+            sessionId: "session-id",
+            modelId: "fast-model[none]",
+        })).rejects.toThrow(/Unsupported reasoning effort/);
+    });
+
     it("refreshes the cached model list when unstable_setSessionModel picks a freshly fetched model", async () => {
         const fixture = createCodexMockTestFixture();
         const codexAcpAgent = fixture.getCodexAcpAgent();

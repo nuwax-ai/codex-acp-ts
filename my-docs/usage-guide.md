@@ -141,6 +141,7 @@ provider 的模型",不会切端点。
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 可选:模型真实上下文窗口(token)。非目录模型建议显式给,压缩阈值由它派生 |
 | `NUWAX_MODEL_REASONING_EFFORT` | 推理力度:`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` 等;不设则不发档位字段、由平台默认执行(ACP 侧另有 `NUWAX_DISABLE_THINKING`,见 §2.3) |
 | `NUWAX_REASONING_EFFORT_LEVELS` | 可选:逗号分隔的档位表,声明该网关模型**真实接受**的档位(如 GLM-5.3-Flash 是 `low,high,max`)。常用档位词是 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra`;`none` / `off` 不是档位,写进去会报错(引擎判定:这两个词描述的是"能否关思考"这一独立轴,不是档位)。声明后,选了表里没有的档位、或关思考,都会在**请求发出前**报错(指出缺哪个档位),而不是被网关静默映射成别的档位——直连官方端点也可能不校验(实测对 `medium`/`minimal`/`ultra` 一律返回 200),所以 200 不代表档位被采纳。不设则保持宽松、不校验 |
+| `NUWAX_THINKING_OFF` | 可选:按**模型 id** 声明 Chat 线上"关闭思考"的写法(JSON 对象),如 `'{"qwen4-35b-a3b":"chat_template_kwargs"}'`。命中时引擎发 `chat_template_kwargs.enable_thinking=false` 并省略顶层 effort;未配置时行为不变(仍发 `none`)。仅 chat wire + rig 桥,其它组合启动即报错;当前只支持 `chat_template_kwargs`(2026-12-04 起) |
 
 `NUWAX_REASONING_EFFORT_LEVELS` 必须能附着到一个 provider:随网关启动组使用,或配合
 `-c model_provider=<id>`。纯 config.toml 选 provider 时**不要用**这个环境变量

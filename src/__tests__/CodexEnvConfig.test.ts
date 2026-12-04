@@ -13,7 +13,9 @@ import {
     getEnvProviderId,
     getEnvReasoningEffort,
     getEnvReasoningEffortLevels,
+    getEnvThinkingOff,
     isThinkingDisabled,
+    thinkingOffForModel,
     NUWAX_API_PROTOCOL_ENV_VAR,
     NUWAX_BASE_URL_ENV_VAR,
     NUWAX_BRIDGE_ENV_VAR,
@@ -22,6 +24,7 @@ import {
     NUWAX_MODEL_ENV_VAR,
     NUWAX_MODEL_REASONING_EFFORT_ENV_VAR,
     NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR,
+    NUWAX_THINKING_OFF_ENV_VAR,
     NUWAX_WIRE_API_ENV_VAR,
     readGatewayConfigFromEnv,
     resolveEnvAlias,
@@ -45,6 +48,7 @@ const ENV_VARS = [
     "NUWAX_MODEL_REASONING_EFFORT",
     "CODEX_MODEL_REASONING_EFFORT",
     "NUWAX_REASONING_EFFORT_LEVELS",
+    "NUWAX_THINKING_OFF",
     NUWAX_MODEL_ENV_VAR,
     NUWAX_MODEL_CONTEXT_WINDOW_ENV_VAR,
     NUWAX_MAX_OUTPUT_TOKENS_ENV_VAR,
@@ -444,6 +448,69 @@ describe("NUWAX_* aliases for the ACP gateway variables", () => {
                 value: "chat",
                 name: CODEX_WIRE_API_ENV_VAR,
             });
+        });
+    });
+});
+
+describe("NUWAX_THINKING_OFF", () => {
+    const chatGateway = {
+        [CODEX_BASE_URL_ENV_VAR]: "https://api.example.com",
+        [CODEX_WIRE_API_ENV_VAR]: "chat",
+    };
+
+    it("carries the per-model mechanism into the gateway provider entry", () => {
+        withEnv({
+            ...chatGateway,
+            [NUWAX_THINKING_OFF_ENV_VAR]: '{"qwen4-35b-a3b":"chat_template_kwargs"}',
+        }, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual({
+                "qwen4-35b-a3b": "chat_template_kwargs",
+            });
+            expect(getEnvThinkingOff()).toEqual({"qwen4-35b-a3b": "chat_template_kwargs"});
+            expect(thinkingOffForModel("qwen4-35b-a3b")).toBe("chat_template_kwargs");
+            expect(thinkingOffForModel("qwen3.8-27b")).toBeUndefined();
+        });
+    });
+
+    it("omits the field when the variable is unset", () => {
+        withEnv(chatGateway, () => {
+            expect(readGatewayConfigFromEnv()?.config).not.toHaveProperty("thinking_off");
+            expect(getEnvThinkingOff()).toBeUndefined();
+        });
+    });
+
+    it.each([
+        ["not json", /expected a JSON object/],
+        ['"chat_template_kwargs"', /expected a JSON object/],
+        ['{"qwen4-35b-a3b":"enable_thinking"}', /expected "chat_template_kwargs"/],
+        ['{"":"chat_template_kwargs"}', /empty model id/],
+        ["{}", /at least one model/],
+    ])("fails fast on %s", (raw, pattern) => {
+        withEnv({
+            ...chatGateway,
+            [NUWAX_THINKING_OFF_ENV_VAR]: raw,
+        }, () => {
+            expect(() => readGatewayConfigFromEnv()).toThrow(pattern);
+        });
+    });
+
+    it("refuses a wire the engine would not apply it on", () => {
+        withEnv({
+            [CODEX_BASE_URL_ENV_VAR]: "https://api.example.com",
+            [CODEX_WIRE_API_ENV_VAR]: "responses",
+            [NUWAX_THINKING_OFF_ENV_VAR]: '{"qwen4-35b-a3b":"chat_template_kwargs"}',
+        }, () => {
+            expect(() => readGatewayConfigFromEnv()).toThrow(/chat wire only/);
+        });
+    });
+
+    it("refuses a bridge the engine would not apply it on", () => {
+        withEnv({
+            ...chatGateway,
+            [CODEX_BRIDGE_ENV_VAR]: "genai",
+            [NUWAX_THINKING_OFF_ENV_VAR]: '{"qwen4-35b-a3b":"chat_template_kwargs"}',
+        }, () => {
+            expect(() => readGatewayConfigFromEnv()).toThrow(/rig bridge only/);
         });
     });
 });

@@ -52,6 +52,19 @@ export const NUWAX_MODEL_REASONING_EFFORT_ENV_VAR = "NUWAX_MODEL_REASONING_EFFOR
 export const NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR = "NUWAX_REASONING_EFFORT_LEVELS";
 
 /**
+ * How an explicit "turn thinking off" request is spelled on the Chat wire, by
+ * exact model id, as a JSON object:
+ *
+ *   NUWAX_THINKING_OFF='{"qwen4-35b-a3b":"chat_template_kwargs"}'
+ *
+ * Passed through to the provider config as `thinking_off`; the engine looks it
+ * up per request. Only the chat wire through the rig bridge applies it, and
+ * the engine refuses any other combination at config load. No `CODEX_*`
+ * spelling: there is no legacy name.
+ */
+export const NUWAX_THINKING_OFF_ENV_VAR = "NUWAX_THINKING_OFF";
+
+/**
  * Cache root for the `@nuwax-ai/nuwax-harness` native bundle.
  *
  * The adapter and the npm launcher both default to `~/.nuwax-harness-cache`.
@@ -146,6 +159,8 @@ export interface EnvGatewayConfig {
         experimental_bridge?: EnvBridge;
         experimental_bearer_token?: string;
         max_output_tokens?: number;
+        /** Per-model Chat off mechanism; see `getEnvThinkingOff`. */
+        thinking_off?: Record<string, ThinkingOffMechanism>;
     };
 }
 
@@ -194,6 +209,32 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
 
     const apiKey = readAnyApiKey();
     const maxOutputTokens = getEnvMaxOutputTokens();
+    const thinkingOff = getEnvThinkingOff();
+    if (thinkingOff !== undefined) {
+        // The engine enforces the same rule at config load; failing here names
+        // the variable instead of surfacing it from the child process.
+        if (wireApi !== "chat") {
+            throw new Error(
+                `${NUWAX_THINKING_OFF_ENV_VAR} applies to the chat wire only; this gateway uses "${wireApi}".`,
+            );
+        }
+        if (bridge === "genai" || bridge === "native") {
+            throw new Error(
+                `${NUWAX_THINKING_OFF_ENV_VAR} is implemented by the rig bridge only; `
+                + `unset ${NUWAX_BRIDGE_ENV_VAR} or set it to "rig".`,
+            );
+        }
+        // The field is read by the engine, so a binary older than the release
+        // that introduced it ignores the key instead of failing. The packaged
+        // engine is pinned per release; a path override is not, so say so.
+        const customBinary = resolveEnvAlias("NUWAX_PATH", "CODEX_PATH").value;
+        if (customBinary) {
+            logger.log(
+                `${NUWAX_THINKING_OFF_ENV_VAR} is set while a custom engine path is in use `
+                + `(${customBinary}); an engine older than 0.18.85 ignores \`thinking_off\` silently.`,
+            );
+        }
+    }
 
     logger.log("Auto-configured gateway from env", {
         baseUrlConfigured: true,
@@ -205,6 +246,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
         // Fork (2026-12-03) 诊断：确认引擎输出上限有没有从环境变量转进 provider。
         // null 表示没收到（引擎会退回"窗口一半"）。
         maxOutputTokens: maxOutputTokens ?? null,
+        thinkingOff: thinkingOff ?? null,
     });
 
     return {
@@ -218,6 +260,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
             ...(bridge === undefined ? {} : {experimental_bridge: bridge}),
             ...(apiKey ? {experimental_bearer_token: apiKey} : {}),
             ...(maxOutputTokens === undefined ? {} : {max_output_tokens: maxOutputTokens}),
+            ...(thinkingOff === undefined ? {} : {thinking_off: thinkingOff}),
         },
     };
 }
@@ -261,6 +304,63 @@ export function getEnvMaxOutputTokens(): number | undefined {
     return n;
 }
 
+export type ThinkingOffMechanism = "chat_template_kwargs";
+
+/**
+ * Parses `NUWAX_THINKING_OFF` into the per-model mechanism map the provider
+ * config carries. Invalid values fail fast, naming the variable, the model and
+ * the one mechanism implemented today — a switch that silently never applies
+ * is only noticed by packet capture.
+ */
+export function getEnvThinkingOff(): Record<string, ThinkingOffMechanism> | undefined {
+    const raw = process.env[NUWAX_THINKING_OFF_ENV_VAR]?.trim();
+    if (raw === undefined || raw === "") return undefined;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        throw new Error(
+            `Invalid ${NUWAX_THINKING_OFF_ENV_VAR}="${raw}"; expected a JSON object such as `
+            + `{"<model>":"chat_template_kwargs"}.`,
+        );
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error(
+            `Invalid ${NUWAX_THINKING_OFF_ENV_VAR}="${raw}"; expected a JSON object mapping model ids `
+            + `to "chat_template_kwargs".`,
+        );
+    }
+    const mechanisms: Record<string, ThinkingOffMechanism> = {};
+    for (const [model, mechanism] of Object.entries(parsed)) {
+        if (model.trim() === "") {
+            throw new Error(`Invalid ${NUWAX_THINKING_OFF_ENV_VAR}: empty model id.`);
+        }
+        if (mechanism !== "chat_template_kwargs") {
+            throw new Error(
+                `Invalid ${NUWAX_THINKING_OFF_ENV_VAR} for model \`${model}\`: expected `
+                + `"chat_template_kwargs", got ${JSON.stringify(mechanism)}.`,
+            );
+        }
+        mechanisms[model] = mechanism;
+    }
+    if (Object.keys(mechanisms).length === 0) {
+        throw new Error(
+            `Invalid ${NUWAX_THINKING_OFF_ENV_VAR}="${raw}"; expected at least one model.`,
+        );
+    }
+    return mechanisms;
+}
+
+/**
+ * The Chat off mechanism this route declares for `model`, or undefined when it
+ * declares none — in which case an explicit off request keeps the pre-existing
+ * behavior (`reasoning_effort: "none"`).
+ */
+export function thinkingOffForModel(model: string | null | undefined): ThinkingOffMechanism | undefined {
+    if (!model) return undefined;
+    return getEnvThinkingOff()?.[model];
+}
+
 /**
  * The environment for the app-server child: everything except the NUWAX_*
  * variables this adapter consumed into the gateway entry. The engine's own
@@ -284,6 +384,7 @@ const CONSUMED_NUWAX_ENV_VARS: readonly string[] = [
     NUWAX_WIRE_API_ENV_VAR,
     NUWAX_API_KEY_ENV_VAR,
     NUWAX_BRIDGE_ENV_VAR,
+    NUWAX_THINKING_OFF_ENV_VAR,
 ];
 
 /** Returns the custom provider id from env, or the default "custom-gateway". */
