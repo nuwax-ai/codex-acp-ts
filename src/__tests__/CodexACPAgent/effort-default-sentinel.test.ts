@@ -142,29 +142,51 @@ describe("Fork: Vendor default on the next turn", () => {
 });
 
 describe("Fork: disk provider thinking_off", () => {
-    it("detects the declaration in raw layers of an old engine without using disabled layers", async () => {
+    const provider = {wire_api: "chat", name: "Disk route"};
+
+    async function diskRouteFixture() {
         const {createCodexMockTestFixture} = await import("../acp-test-utils");
         const fixture = createCodexMockTestFixture();
         const engine = fixture.getCodexAppServerClient();
-        const provider = {wire_api: "chat", name: "Disk route"};
         vi.spyOn(engine, "initialize").mockResolvedValue({
-            userAgent: "nuwax-harness/0.18.84", codexHome: "/test/home", platformFamily: "unix", platformOs: "linux",
+            // A source build reports the workspace version; only the release CI
+            // stamps the tag. The read does not depend on it (2026-12-04).
+            userAgent: "@nuwax-ai/nuwax-harness-acp-ts/0.0.0 (Mac OS 27.2.1; arm64)",
+            codexHome: "/test/home", platformFamily: "unix", platformOs: "macos",
         });
-        const read = vi.spyOn(engine, "configRead").mockResolvedValue({
-            config: {model_providers: {"disk-route": provider}},
-            layers: [
-                {disabledReason: "untrusted", config: {model_providers: {"disk-route": {thinking_off: {"other-model": "chat_template_kwargs"}}}}},
-                {disabledReason: null, config: {model_providers: {"disk-route": {...provider, thinking_off: {"qwen4-35b-a3b": "chat_template_kwargs"}}}}},
-            ],
+        const read = vi.spyOn(engine, "configRead");
+        return {fixture, read};
+    }
+
+    it("reads the declaration from the typed config and lets the route turn the model off", async () => {
+        const {fixture, read} = await diskRouteFixture();
+        read.mockResolvedValue({
+            config: {model_providers: {"disk-route": {...provider, thinking_off: {"qwen4-35b-a3b": "chat_template_kwargs"}}}},
             origins: {},
         } as unknown as ConfigReadResponse);
         const client = fixture.getCodexAcpClient();
         await client.initialize({});
+
         const models = await client.readDiskThinkingOff("disk-route", "/test/project");
-        expect(read).toHaveBeenCalledWith({cwd: "/test/project", includeLayers: true});
+
+        expect(read).toHaveBeenCalledWith({cwd: "/test/project", includeLayers: false});
         expect(models).toEqual(new Set(["qwen4-35b-a3b"]));
-        expect(() => client.assertThinkingOffSupported("disk-route", ModelId.create("qwen4-35b-a3b", "none"), models))
-            .toThrow(/requires Nuwax Harness 0\.18\.85/);
-        expect(() => client.assertThinkingOffSupported("disk-route", ModelId.create("other-model", "none"), models)).not.toThrow();
+        expect(client.routeCanTurnOff("disk-route", "qwen4-35b-a3b", models)).toBe(true);
+        expect(client.routeCanTurnOff("disk-route", "qwen3.8-27b", models)).toBe(false);
+    });
+
+    it("turns nothing off on a disk route without a declaration", async () => {
+        const {fixture, read} = await diskRouteFixture();
+        read.mockResolvedValue({
+            config: {model_providers: {"disk-route": provider}},
+            origins: {},
+        } as unknown as ConfigReadResponse);
+        const client = fixture.getCodexAcpClient();
+        await client.initialize({});
+
+        const models = await client.readDiskThinkingOff("disk-route", "/test/project");
+
+        expect(models).toEqual(new Set());
+        expect(client.routeCanTurnOff("disk-route", "qwen4-35b-a3b", models)).toBe(false);
     });
 });

@@ -5436,7 +5436,6 @@ export class CodexAcpServer {
                 sessionState.fastModeExplicitlyOff,
                 sessionState.currentModelSupportsFast,
             );
-            promptClient.assertThinkingOffSupported(sessionState.authProvider, modelId, sessionState.diskThinkingOff);
             const clearEffortMode = sessionState.clearReasoningEffort ? sessionState.collaborationMode : undefined;
             this.beginPromptTokenUsage(sessionState);
             ensurePendingTurnStart();

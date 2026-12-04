@@ -498,29 +498,38 @@ describe("Session config options", () => {
         await codexAcpAgent.unstable_setSessionModel({sessionId: "session-id", modelId: "qwen4-35b-a3b[none]"});
     });
 
-    it.each([
-        ["@nuwax-ai/nuwax-harness-acp-ts/0.18.84 (macOS)", false],
-        ["@nuwax-ai/nuwax-harness-acp-ts/0.18.85 (macOS)", true],
-        ["codex_cli_rs/0.0.0 (macOS)", false],
-    ] as const)("checks the running engine before using thinking_off (%s)", async (userAgent, supported) => {
-        vi.stubEnv("NUWAX_BASE_URL", "https://m10092.nuwax.com/v1");
+    it("dispatches an explicit off prompt on a thinking_off route whatever version the engine reports", async () => {
+        // Fork (2026-12-04): the adapter and the engine ship together and the
+        // adapter pins the engine, so there is no engine-version gate. It used
+        // to reject every source build, which reports the workspace version
+        // `0.0.0` (only the release CI stamps the tag).
+        vi.stubEnv("NUWAX_BASE_URL", "https://example.test/v1");
         vi.stubEnv("NUWAX_WIRE_API", "chat");
         vi.stubEnv("NUWAX_MODEL", "qwen4-35b-a3b");
+        const qwen4 = createTestModel({id: "qwen4-35b-a3b", supportedReasoningEfforts: [highEffort], defaultReasoningEffort: "high"});
         const fixture = createCodexMockTestFixture();
-        const client = fixture.getCodexAcpClient();
-        vi.spyOn(client.appServerClient, "initialize").mockResolvedValue({
-            userAgent, codexHome: "/test/home", platformFamily: "unix", platformOs: "macos",
+        const codexAcpAgent = fixture.getCodexAcpAgent();
+        const codexAcpClient = fixture.getCodexAcpClient();
+        vi.spyOn(codexAcpClient.appServerClient, "initialize").mockResolvedValue({
+            userAgent: "@nuwax-ai/nuwax-harness-acp-ts/0.0.0 (Mac OS 27.2.1; arm64)",
+            codexHome: "/test/home", platformFamily: "unix", platformOs: "macos",
         });
-        await client.initialize({});
-        const provider = client.getModelProvider();
-        const checkOff = () => client.assertThinkingOffSupported(provider, ModelId.create("qwen4-35b-a3b", "none"));
-        if (supported) {
-            expect(checkOff).not.toThrow();
-        } else {
-            expect(checkOff).toThrow(/requires Nuwax Harness 0\.18\.85/);
-        }
-        expect(() => client.assertThinkingOffSupported(provider, ModelId.withDefaultEffort("qwen4-35b-a3b"))).not.toThrow();
-        expect(() => client.assertThinkingOffSupported(provider, ModelId.create("qwen3.8-27b", "none"))).not.toThrow();
+        vi.spyOn(codexAcpClient, "readAuthRequirement").mockResolvedValue({required: false, account: null});
+        vi.spyOn(codexAcpClient, "getAccount").mockResolvedValue({account: null, requiresOpenaiAuth: false});
+        vi.spyOn(codexAcpClient, "newSession").mockResolvedValue({
+            sessionId: "session-id",
+            currentModelId: "qwen4-35b-a3b[none]",
+            models: [qwen4],
+            collaborationMode: "default",
+            additionalDirectories: [],
+        });
+        await codexAcpAgent.newSession({cwd: "/test/cwd", mcpServers: [], _meta: {additionalRoots: []}});
+        const sendPrompt = vi.spyOn(codexAcpClient, "sendPrompt").mockResolvedValue(null);
+
+        await codexAcpAgent.prompt({sessionId: "session-id", prompt: [{type: "text", text: "hi"}]});
+
+        expect(sendPrompt).toHaveBeenCalledTimes(1);
+        expect(sendPrompt.mock.calls[0]?.[2]).toMatchObject({model: "qwen4-35b-a3b", effort: "none"});
     });
 
     it("still refuses none without a declared mechanism", async () => {

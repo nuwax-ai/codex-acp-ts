@@ -240,12 +240,10 @@ export class CodexAcpClient {
             }
         });
         this.configPath = response?.codexHome ?? null;
-        this.engineUserAgent = response?.userAgent;
         this.isInitialized = true;
     }
 
     private isInitialized = false;
-    private engineUserAgent: string | undefined;
 
     /** The app-server `initialize` handshake of this client succeeded. */
     get initialized(): boolean {
@@ -1279,37 +1277,22 @@ export class CodexAcpClient {
         return selected === undefined ? undefined : {model_providers: {[provider]: structuredClone(selected)}};
     }
 
+    /**
+     * Reads the provider's `thinking_off` map from the engine's effective config.
+     *
+     * Only disk-defined providers need this: a gateway built from the environment
+     * is already in memory (`providerConfig`). The adapter and the engine ship
+     * together and the adapter pins the engine, so the typed `Config` response
+     * carries the field; there is no engine-version gate (2026-12-04: it rejected
+     * every source build, which reports `0.0.0`).
+     */
     async readDiskThinkingOff(provider: string | null, cwd: string): Promise<ReadonlySet<string> | undefined> {
         if (provider === null || provider === OPENAI_PROVIDER_ID || this.providerConfig(provider)) return undefined;
 
-        const response = await this.codexClient.configRead({
-            cwd,
-            // Old engines omit unknown fields from the typed Config response.
-            includeLayers: !this.supportsThinkingOff(),
-        });
+        const response = await this.codexClient.configRead({cwd, includeLayers: false});
         const config = readProviderConfig(response?.config, provider);
         if (!isRigChat(config)) return undefined;
-        const effective = config["thinking_off"];
-        if (Object.hasOwn(config, "thinking_off") || this.supportsThinkingOff()) {
-            return new Set(templateThinkingOffModels(effective));
-        }
-
-        // Layers are highest first. Merge raw keys to detect the declaration on
-        // old engines, without retaining provider secrets in session state.
-        const merged = new Map<string, JsonValue>();
-        for (const layer of (response?.layers ?? []).slice().reverse()) {
-            if (layer.disabledReason != null) continue;
-            const raw = readProviderConfig(layer.config, provider)?.["thinking_off"];
-            if (raw === undefined) continue;
-            if (!isJsonObject(raw)) {
-                merged.clear();
-                continue;
-            }
-            for (const [model, mechanism] of Object.entries(raw)) {
-                if (mechanism !== undefined) merged.set(model, mechanism);
-            }
-        }
-        return new Set(templateThinkingOffModels(Object.fromEntries(merged)));
+        return new Set(templateThinkingOffModels(config["thinking_off"]));
     }
 
     routeCanTurnOff(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): boolean {
@@ -1319,24 +1302,6 @@ export class CodexAcpClient {
         const mechanisms = config["thinking_off"];
         return isJsonObject(mechanisms) && Object.hasOwn(mechanisms, model)
             && mechanisms[model] === "chat_template_kwargs";
-    }
-
-    private supportsThinkingOff(): boolean {
-        // Use the running app-server version, including path overrides.
-        const version = this.engineUserAgent?.match(/^\S+\/(\d+)\.(\d+)\.(\d+)(?=\s|$)/);
-        if (!version) return false;
-        const major = Number(version[1]);
-        const minor = Number(version[2]);
-        const patch = Number(version[3]);
-        return major > 0 || minor > 18 || (minor === 18 && patch >= 85);
-    }
-
-    assertThinkingOffSupported(provider: string | null, model: ModelId, diskThinkingOff?: ReadonlySet<string>): void {
-        if (model.effort !== "none" || !this.routeCanTurnOff(provider, model.model, diskThinkingOff) || this.supportsThinkingOff()) return;
-        throw new Error(
-            `The Chat thinking_off mechanism for model "${model.model}" requires Nuwax Harness 0.18.85 or later. `
-            + `Upgrade the running engine or select Vendor default.`,
-        );
     }
 
     /** When a custom gateway is active, prefer CODEX_MODEL env var over codex's default. */
