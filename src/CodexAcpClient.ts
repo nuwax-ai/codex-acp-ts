@@ -15,7 +15,7 @@ import type {
     CodexAppServerClient,
     ElicitationHandler,
 } from "./CodexAppServerClient";
-import {type EnvBridge, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, isThinkingDisabled, readGatewayConfigFromEnv} from "./CodexEnvConfig";
+import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, verifiedThinkingOff} from "./CodexEnvConfig";
 import type {McpServerStartupWaitOptions, McpStartupResult} from "./mcp/McpStartupTracker";
 import open from "open";
 import type {Disposable} from "vscode-jsonrpc";
@@ -240,10 +240,12 @@ export class CodexAcpClient {
             }
         });
         this.configPath = response?.codexHome ?? null;
+        this.engineUserAgent = response?.userAgent;
         this.isInitialized = true;
     }
 
     private isInitialized = false;
+    private engineUserAgent: string | undefined;
 
     /** The app-server `initialize` handshake of this client succeeded. */
     get initialized(): boolean {
@@ -1266,14 +1268,75 @@ export class CodexAcpClient {
         return this.gatewayConfig?.modelProvider ?? this.modelProvider;
     }
 
+    private providerConfig(provider: string | null): JsonObject | undefined {
+        return provider === null ? undefined : readProviderConfig(mergeGatewayConfig(this.config, this.gatewayConfig), provider);
+    }
+
     /** Copy the active provider definition for hidden sampling threads outside the main session. */
     getModelProviderOverrides(provider: string | null): JsonObject | undefined {
         if (provider === null) return undefined;
-        const providers = mergeGatewayConfig(this.config, this.gatewayConfig)["model_providers"];
-        if (!isJsonObject(providers)) return undefined;
-        const selected = providers[provider];
-        if (!isJsonObject(selected)) return undefined;
-        return {model_providers: {[provider]: structuredClone(selected)}};
+        const selected = this.providerConfig(provider);
+        return selected === undefined ? undefined : {model_providers: {[provider]: structuredClone(selected)}};
+    }
+
+    async readDiskThinkingOff(provider: string | null, cwd: string): Promise<ReadonlySet<string> | undefined> {
+        if (provider === null || provider === OPENAI_PROVIDER_ID || this.providerConfig(provider)) return undefined;
+
+        const response = await this.codexClient.configRead({
+            cwd,
+            // Old engines omit unknown fields from the typed Config response.
+            includeLayers: !this.supportsThinkingOff(),
+        });
+        const config = readProviderConfig(response?.config, provider);
+        if (!isRigChat(config)) return undefined;
+        const effective = config["thinking_off"];
+        if (Object.hasOwn(config, "thinking_off") || this.supportsThinkingOff()) {
+            return new Set(templateThinkingOffModels(effective));
+        }
+
+        // Layers are highest first. Merge raw keys to detect the declaration on
+        // old engines, without retaining provider secrets in session state.
+        const merged = new Map<string, JsonValue>();
+        for (const layer of (response?.layers ?? []).slice().reverse()) {
+            if (layer.disabledReason != null) continue;
+            const raw = readProviderConfig(layer.config, provider)?.["thinking_off"];
+            if (raw === undefined) continue;
+            if (!isJsonObject(raw)) {
+                merged.clear();
+                continue;
+            }
+            for (const [model, mechanism] of Object.entries(raw)) {
+                if (mechanism !== undefined) merged.set(model, mechanism);
+            }
+        }
+        return new Set(templateThinkingOffModels(Object.fromEntries(merged)));
+    }
+
+    routeCanTurnOff(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): boolean {
+        const config = this.providerConfig(provider ?? this.getModelProvider());
+        if (config === undefined) return diskThinkingOff?.has(model) ?? false;
+        if (!isRigChat(config)) return false;
+        const mechanisms = config["thinking_off"];
+        return isJsonObject(mechanisms) && Object.hasOwn(mechanisms, model)
+            && mechanisms[model] === "chat_template_kwargs";
+    }
+
+    private supportsThinkingOff(): boolean {
+        // Use the running app-server version, including path overrides.
+        const version = this.engineUserAgent?.match(/^\S+\/(\d+)\.(\d+)\.(\d+)(?=\s|$)/);
+        if (!version) return false;
+        const major = Number(version[1]);
+        const minor = Number(version[2]);
+        const patch = Number(version[3]);
+        return major > 0 || minor > 18 || (minor === 18 && patch >= 85);
+    }
+
+    assertThinkingOffSupported(provider: string | null, model: ModelId, diskThinkingOff?: ReadonlySet<string>): void {
+        if (model.effort !== "none" || !this.routeCanTurnOff(provider, model.model, diskThinkingOff) || this.supportsThinkingOff()) return;
+        throw new Error(
+            `The Chat thinking_off mechanism for model "${model.model}" requires Nuwax Harness 0.18.85 or later. `
+            + `Upgrade the running engine or select Vendor default.`,
+        );
     }
 
     /** When a custom gateway is active, prefer CODEX_MODEL env var over codex's default. */
@@ -1511,13 +1574,9 @@ export class CodexAcpClient {
         onTurnStarted?: (turnId: string) => void,
         shouldCancel?: () => boolean,
         clientUserMessageId?: string,
+        clearEffortMode?: ModeKind,
     ): Promise<TurnCompletedNotification | null> {
         const input = buildPromptItems(request.prompt);
-        // Fork (2026-11-11 fix): the sentinel must not reach the engine as a
-        // tier. `model[default]` means "no explicit tier; the engine omits the
-        // field on the wire". Passing it verbatim made the engine send
-        // `reasoning_effort: "default"` to gateways, which reject it as an
-        // unknown value. Same mapping as createCodexCollaborationMode.
         const effort: ReasoningEffort | null = isDefaultEffort(modelId.effort)
             ? null
             : (modelId.effort as ReasoningEffort);
@@ -1525,6 +1584,14 @@ export class CodexAcpClient {
         if (shouldCancel?.()) {
             return null;
         }
+        // A null top-level effort inherits the thread setting. Clear it with
+        // the same turn request so it cannot race a queued settings update.
+        const currentMode = this.codexClient.getThreadSettings(request.sessionId)?.collaborationMode;
+        const collaborationMode = effort === null && (clearEffortMode !== undefined || currentMode?.settings.reasoning_effort != null)
+            ? currentMode
+                ? {mode: currentMode.mode, settings: {...currentMode.settings, model: modelId.model, reasoning_effort: null}}
+                : createCodexCollaborationMode(clearEffortMode ?? "default", modelId.toString())
+            : undefined;
         return await this.codexClient.runTurn({
             threadId: request.sessionId,
             input: input,
@@ -1533,6 +1600,7 @@ export class CodexAcpClient {
             sandboxPolicy: addAdditionalDirectoriesToSandboxPolicy(agentMode.sandboxPolicy, additionalDirectories),
             summary: disableSummary ? "none" : "auto",
             effort: effort,
+            ...(collaborationMode === undefined ? {} : {collaborationMode}),
             model: modelId.model,
             // Omitted when undefined: the engine then keeps the thread's tier.
             ...(serviceTier !== undefined ? {serviceTier} : {}),
@@ -1830,6 +1898,7 @@ export interface GatewayConfig {
         experimental_bridge?: EnvBridge,
         experimental_bearer_token?: string,
         max_output_tokens?: number,
+        thinking_off?: Record<string, ThinkingOffMechanism>,
     };
     /** The models a `providers/set` gateway lists; `null` means no catalog filter. */
     listedModels?: GatewayModelIds | null;
@@ -1899,6 +1968,9 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
         "X-Client-Feature-ID": "codex",
         ...params.headers,
     };
+    const thinkingOff = getEnvThinkingOff() === undefined
+        ? verifiedThinkingOff(getEnvModel(), wireApi)
+        : undefined;
     return {
         modelProvider: CUSTOM_GATEWAY_PROVIDER_ID,
         apiType,
@@ -1907,6 +1979,7 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
             base_url: params.baseUrl,
             http_headers: headers,
             wire_api: wireApi,
+            ...(thinkingOff === undefined ? {} : {thinking_off: thinkingOff}),
         },
         listedModels: null,
     };
@@ -2017,8 +2090,25 @@ function arraysEqual(left: string[], right: string[]): boolean {
     return left.every((value, index) => value === right[index]);
 }
 
-function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+function isJsonObject(value: unknown): value is JsonObject {
     return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readProviderConfig(config: unknown, provider: string): JsonObject | undefined {
+    const providers = isJsonObject(config) ? config["model_providers"] : undefined;
+    const selected = isJsonObject(providers) && Object.hasOwn(providers, provider) ? providers[provider] : undefined;
+    return isJsonObject(selected) ? selected : undefined;
+}
+
+function isRigChat(config: JsonObject | undefined): config is JsonObject {
+    return config?.["wire_api"] === "chat"
+        && (config["experimental_bridge"] == null || config["experimental_bridge"] === "rig");
+}
+
+function templateThinkingOffModels(mechanisms: JsonValue | undefined): string[] {
+    return isJsonObject(mechanisms)
+        ? Object.keys(mechanisms).filter(model => mechanisms[model] === "chat_template_kwargs")
+        : [];
 }
 
 function gatewayApiTypeFromConfig(gatewayConfig: GatewayConfig): acp.LlmProtocol {

@@ -84,7 +84,7 @@ import type {
 import type {RateLimitsMap} from "./RateLimitsMap";
 import {ModelId} from "./ModelId";
 import {DEFAULT_EFFORT, isDefaultEffort} from "./ReasoningEffortDefault";
-import {isThinkingDisabled, thinkingOffForModel} from "./CodexEnvConfig";
+import {isThinkingDisabled} from "./CodexEnvConfig";
 import {normalizeSessionTitle} from "./SessionTitle";
 import {AgentMode, MODE_CONFIG_ID} from "./AgentMode";
 import {
@@ -291,6 +291,8 @@ export interface SessionState extends SessionIndexTitleState {
     account: Account | null;
     authConfigured: boolean;
     authProvider: string | null;
+    diskThinkingOff?: ReadonlySet<string> | undefined;
+    clearReasoningEffort?: boolean;
     cwd: string;
     additionalDirectories: string[];
     mcpServers?: Array<AcpMcpServer>;
@@ -1471,6 +1473,7 @@ export class CodexAcpServer {
             account: authState.account,
             authConfigured: authState.authConfigured,
             authProvider: authProvider,
+            diskThinkingOff: await this.runWithProcessCheck(() => this.codexAcpClient.readDiskThinkingOff(authProvider, request.cwd)),
             cwd: request.cwd,
             additionalDirectories: sessionMetadata.additionalDirectories,
             mcpServers: requestedMcpServers,
@@ -3060,8 +3063,9 @@ export class CodexAcpServer {
         // Fork (2026-12-04): a route that declares its own off mechanism keeps
         // an explicit off intent across a model switch. Falling back to the
         // default tier here used to re-enable thinking silently.
-        const effort = currentEffort === "none" && this.routeCanTurnOff(model.id)
-            ? "none"
+        const effort = (currentEffort === "none" && this.routeCanTurnOff(sessionState, model.id))
+            || (isDefaultEffort(currentEffort) && sessionState.clearReasoningEffort)
+            ? currentEffort
             : findSupportedEffort(model.supportedReasoningEfforts, currentEffort)
                 ?? model.defaultReasoningEffort;
         this.applyModelAndEffort(sessionState, model, effort);
@@ -3074,12 +3078,14 @@ export class CodexAcpServer {
         // default — the state a fresh session starts in.
         if (isDefaultEffort(value)) {
             sessionState.currentModelId = ModelId.withDefaultEffort(model).toString();
+            sessionState.clearReasoningEffort = true;
             return;
         }
         // Fork (2026-12-04): an explicit off intent is legal on a route that
         // declares its own mechanism even though its tier list has no `none`.
-        if (value === "none" && this.routeCanTurnOff(model)) {
+        if (value === "none" && this.routeCanTurnOff(sessionState, model)) {
             sessionState.currentModelId = ModelId.create(model, "none").toString();
+            sessionState.clearReasoningEffort = false;
             return;
         }
         const effort = findSupportedEffort(sessionState.supportedReasoningEfforts, value);
@@ -3087,6 +3093,11 @@ export class CodexAcpServer {
             throw RequestError.invalidParams();
         }
         sessionState.currentModelId = ModelId.create(model, effort).toString();
+        sessionState.clearReasoningEffort = false;
+    }
+
+    private routeCanTurnOff(sessionState: SessionState, model: string): boolean {
+        return this.codexAcpClient.routeCanTurnOff(sessionState.authProvider, model, sessionState.diskThinkingOff);
     }
 
     /**
@@ -3094,12 +3105,19 @@ export class CodexAcpServer {
      * The session keeps its model when it can, the way a resumed thread keeps its own; see `createModelId`.
      */
     private async applyResumedModels(sessionState: SessionState, client: CodexAcpClient, resumed: SessionMetadata): Promise<void> {
+        const provider = resumed.modelProvider ?? sessionState.authProvider;
+        const diskThinkingOff = await client.readDiskThinkingOff(provider, sessionState.cwd);
         await this.updateSessionConfig(sessionState, () => {
             const {model, effort} = ModelId.fromString(sessionState.currentModelId);
+            sessionState.authProvider = provider;
+            sessionState.diskThinkingOff = diskThinkingOff;
             sessionState.availableModels = resumed.models;
             // `effort` may be the no-explicit-tier sentinel; `createModelId`
             // keeps it as the sentinel rather than inventing a tier (2026-11-10).
-            sessionState.currentModelId = client.createModelId(resumed.models, model, effort).toString();
+            const resolvedModel = client.createModelId(resumed.models, model, effort);
+            sessionState.currentModelId = sessionState.clearReasoningEffort && isDefaultEffort(effort)
+                ? ModelId.withDefaultEffort(resolvedModel.model).toString()
+                : resolvedModel.toString();
             const currentModel = this.findCurrentModel(resumed.models, sessionState.currentModelId);
             sessionState.supportedReasoningEfforts = currentModel?.supportedReasoningEfforts ?? [];
             sessionState.supportedInputModalities = currentModel?.inputModalities ?? ["text", "image"];
@@ -3113,7 +3131,7 @@ export class CodexAcpServer {
         // the model and the operator's intent are both known, and name the knob
         // to fix — the engine's tier gate would otherwise reject the first
         // request with a tier list and no hint about NUWAX_DISABLE_THINKING.
-        if (effort === "none" && isThinkingDisabled() && !this.routeCanTurnOff(model.id)
+        if (effort === "none" && isThinkingDisabled() && !this.routeCanTurnOff(sessionState, model.id)
             && model.supportedReasoningEfforts.length > 0
             && !model.supportedReasoningEfforts.some(option => option.reasoningEffort === "none")) {
             throw new Error(
@@ -3123,20 +3141,10 @@ export class CodexAcpServer {
             );
         }
         sessionState.currentModelId = ModelId.fromComponents(model, effort).toString();
+        if (!isDefaultEffort(effort)) sessionState.clearReasoningEffort = false;
         sessionState.supportedReasoningEfforts = model.supportedReasoningEfforts;
         sessionState.supportedInputModalities = model.inputModalities;
         sessionState.currentModelSupportsFast = modelSupportsFast(model);
-    }
-
-    /**
-     * Fork (2026-12-04): whether this route declares its own way to turn
-     * thinking off — the engine then sends `chat_template_kwargs.enable_thinking
-     * = false` instead of an effort word, so an explicit off intent is legal
-     * even though the tier list has no `none`. Positive tiers stay governed by
-     * the tier list.
-     */
-    private routeCanTurnOff(modelId: string): boolean {
-        return thinkingOffForModel(modelId) !== undefined;
     }
 
     async unstable_setSessionModel(params: LegacySetSessionModelRequest): Promise<LegacySetSessionModelResponse> {
@@ -3165,7 +3173,7 @@ export class CodexAcpServer {
         let reasoningEffort: ReasoningEffort;
         if (isDefaultEffort(requestedEffort)) {
             reasoningEffort = DEFAULT_EFFORT;
-        } else if (requestedEffort === "none" && this.routeCanTurnOff(model.id)) {
+        } else if (requestedEffort === "none" && this.routeCanTurnOff(sessionState, model.id)) {
             // Fork (2026-12-04): the route's own mechanism expresses "off".
             reasoningEffort = "none";
         } else {
@@ -3179,6 +3187,7 @@ export class CodexAcpServer {
         await this.updateSessionConfig(sessionState, () => {
             sessionState.availableModels = models;
             this.applyModelAndEffort(sessionState, model, reasoningEffort);
+            if (isDefaultEffort(reasoningEffort)) sessionState.clearReasoningEffort = true;
         });
 
         return {};
@@ -3505,12 +3514,18 @@ export class CodexAcpServer {
         if (sessionState.availableModels.length > 0) {
             configOptions.push(createModelConfigOption(sessionState.availableModels, currentModelId.model, recommendedModelId));
         }
-        if (sessionState.supportedReasoningEfforts.length > 0) {
+        const supportedEfforts = sessionState.supportedReasoningEfforts;
+        const templateOff = this.routeCanTurnOff(sessionState, currentModelId.model);
+        const effortOptions = templateOff && !supportedEfforts.some(option => option.reasoningEffort === "none")
+            ? [...supportedEfforts, {reasoningEffort: "none" as const, description: "Turn thinking off"}]
+            : supportedEfforts;
+        if (effortOptions.length > 0) {
             configOptions.push(
                 createReasoningEffortConfigOption(
-                    sessionState.supportedReasoningEfforts,
+                    effortOptions,
                     currentModelId.effort,
                     useRecommendedValue ? currentModel?.defaultReasoningEffort : undefined,
+                    templateOff,
                 ),
             );
         }
@@ -3798,6 +3813,7 @@ export class CodexAcpServer {
             account: authState.account,
             authConfigured: authState.authConfigured,
             authProvider: authProvider,
+            diskThinkingOff: await this.runWithProcessCheck(() => this.codexAcpClient.readDiskThinkingOff(authProvider, request.cwd)),
             cwd: request.cwd,
             additionalDirectories: sessionMetadata.additionalDirectories,
             mcpServers: requestedMcpServers,
@@ -5420,6 +5436,8 @@ export class CodexAcpServer {
                 sessionState.fastModeExplicitlyOff,
                 sessionState.currentModelSupportsFast,
             );
+            promptClient.assertThinkingOffSupported(sessionState.authProvider, modelId, sessionState.diskThinkingOff);
+            const clearEffortMode = sessionState.clearReasoningEffort ? sessionState.collaborationMode : undefined;
             this.beginPromptTokenUsage(sessionState);
             ensurePendingTurnStart();
             // Snapshot right before dispatch (no await in between): if a turn is already
@@ -5452,6 +5470,7 @@ export class CodexAcpServer {
                     },
                     () => this.promptShouldStop(params.sessionId, activePrompt),
                     insertion?.clientUserMessageId,
+                    clearEffortMode,
                 ));
             void sendPromptPromise.catch((err) => {
                 if (this.activePrompts.get(params.sessionId) !== activePrompt) {
@@ -5570,6 +5589,7 @@ export class CodexAcpServer {
                             },
                             () => this.promptShouldStop(params.sessionId, activePrompt),
                             implementationClientUserMessageId,
+                            clearEffortMode,
                         ),
                     );
                     void implementationPromise.catch((err) => {

@@ -81,6 +81,7 @@ export function createReasoningEffortConfigOption(
     supportedReasoningEfforts: Array<ReasoningEffortOption>,
     currentEffort: string,
     recommendedEffort?: string,
+    offerVendorDefault = false,
 ): SessionConfigOption {
     const recommendation = findSupportedEffort(supportedReasoningEfforts, recommendedEffort);
     // Fork (2026-11-10): when the session carries no explicit tier the current
@@ -92,7 +93,7 @@ export function createReasoningEffortConfigOption(
         name: capitalize(option.reasoningEffort),
         description: option.description,
     }));
-    if (currentEffort === DEFAULT_EFFORT) {
+    if (offerVendorDefault || currentEffort === DEFAULT_EFFORT) {
         options.unshift({
             value: DEFAULT_EFFORT,
             name: "Vendor default",

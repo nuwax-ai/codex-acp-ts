@@ -35,6 +35,12 @@ its bridge selection and its credentials, following the usual precedence. Since 
 every gateway variable accepts its `NUWAX_*` alias (`NUWAX_BRIDGE` included — the old rule that deliberately
 ignored it is repealed): aliases are consumed into the gateway entry and stripped from the app-server child
 environment, so the harness CLI's own `NUWAX_*` startup group never sees orphan variables through this path.
+Set `NUWAX_THINKING_OFF` to a JSON map of exact model IDs to `"chat_template_kwargs"`
+on a rig Chat gateway. Use `{}` to disable inference. With no declaration, the adapter applies the
+verified mapping wherever the gateway serves exactly `qwen4-35b-a3b` (any deployment).
+An explicit Off using this mapping requires the running Harness to report version 0.18.85 or later,
+including when `NUWAX_PATH` overrides the bundled binary.
+
 For a user-facing walkthrough (adapter and CLI, with per-provider setup examples), see [my-docs/usage-guide.md](my-docs/usage-guide.md).
 
 The app-server starts with `--acp-provider-selection-deferred`, including after supervisor restarts.

@@ -328,11 +328,11 @@ export class CodexAppServerClient {
         return response;
     }
 
-    async turnStart(params: TurnStartParams): Promise<TurnStartResponse> {
+    async turnStart(params: ExperimentalTurnStartParams): Promise<TurnStartResponse> {
         return await this.sendRequest({ method: "turn/start", params: params });
     }
 
-    async runTurn(params: TurnStartParams, onTurnStarted?: (turnId: string) => void): Promise<TurnCompletedNotification> {
+    async runTurn(params: ExperimentalTurnStartParams, onTurnStarted?: (turnId: string) => void): Promise<TurnCompletedNotification> {
         const capturedCompletions: Array<TurnCompletedNotification> = [];
         const releaseCapture = this.captureTurnCompletions(params.threadId, (event) => {
             capturedCompletions.push(event);
@@ -1485,6 +1485,8 @@ type CodexRequest = DistributiveOmit<ClientRequest, "id"> | ThreadBackgroundTerm
 type DistributiveOmit<T, K extends keyof any> = T extends any
     ? Omit<T, K>
     : never;
+
+type ExperimentalTurnStartParams = TurnStartParams & Pick<ExperimentalThreadSettingsUpdateParams, "collaborationMode">;
 
 export interface ExperimentalThreadSettingsUpdateParams {
     threadId: string;

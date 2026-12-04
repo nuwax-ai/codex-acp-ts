@@ -12,11 +12,10 @@ import {
     getEnvModel,
     getEnvProviderId,
     getEnvReasoningEffort,
-    autoThinkingOff,
     getEnvReasoningEffortLevels,
     getEnvThinkingOff,
     isThinkingDisabled,
-    thinkingOffForModel,
+    verifiedThinkingOff,
     NUWAX_API_PROTOCOL_ENV_VAR,
     NUWAX_BASE_URL_ENV_VAR,
     NUWAX_BRIDGE_ENV_VAR,
@@ -468,8 +467,6 @@ describe("NUWAX_THINKING_OFF", () => {
                 "qwen4-35b-a3b": "chat_template_kwargs",
             });
             expect(getEnvThinkingOff()).toEqual({"qwen4-35b-a3b": "chat_template_kwargs"});
-            expect(thinkingOffForModel("qwen4-35b-a3b")).toBe("chat_template_kwargs");
-            expect(thinkingOffForModel("qwen3.8-27b")).toBeUndefined();
         });
     });
 
@@ -484,8 +481,8 @@ describe("NUWAX_THINKING_OFF", () => {
         ["not json", /expected a JSON object/],
         ['"chat_template_kwargs"', /expected a JSON object/],
         ['{"qwen4-35b-a3b":"enable_thinking"}', /expected "chat_template_kwargs"/],
-        ['{"":"chat_template_kwargs"}', /empty model id/],
-        ["{}", /at least one model/],
+        ['{"":"chat_template_kwargs"}', /model ids must be nonempty/],
+        ['{" qwen4":"chat_template_kwargs"}', /surrounding whitespace/],
     ])("fails fast on %s", (raw, pattern) => {
         withEnv({
             ...chatGateway,
@@ -516,51 +513,59 @@ describe("NUWAX_THINKING_OFF", () => {
     });
 });
 
-describe("auto-derived thinking_off", () => {
+describe("verified thinking_off", () => {
     const chatGateway = {
-        [CODEX_BASE_URL_ENV_VAR]: "https://api.example.com",
+        [CODEX_BASE_URL_ENV_VAR]: "https://api.example.com/v1",
         [CODEX_WIRE_API_ENV_VAR]: "chat",
-        [NUWAX_MODEL_ENV_VAR]: "qwen4-35b-a3b",
     };
+    const qwen4Mapping = {"qwen4-35b-a3b": "chat_template_kwargs"};
 
-    it("derives chat_template_kwargs for a qwen4 route without configuration", () => {
+    it("configures the verified model on any deployment", () => {
+        withEnv({...chatGateway, [NUWAX_MODEL_ENV_VAR]: "qwen4-35b-a3b"}, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual(qwen4Mapping);
+        });
+    });
+
+    it.each([
+        ["qwen3.8-27b", undefined],
+        ["qwen4-72b", undefined],
+        ["qwen4-35b-a3b-instruct", undefined],
+        ["qwen/qwen4-35b-a3b", {"qwen/qwen4-35b-a3b": "chat_template_kwargs"}],
+        ["Qwen4-35B-A3B", {"Qwen4-35B-A3B": "chat_template_kwargs"}],
+    ])("derives by exact model id, not family: %s", (model, expected) => {
+        expect(verifiedThinkingOff(model, "chat")).toEqual(expected);
+    });
+
+    it("does not configure the model when the startup model is unset", () => {
         withEnv(chatGateway, () => {
-            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual({
-                "qwen4-35b-a3b": "chat_template_kwargs",
-            });
-        });
-    });
-
-    it("leaves a qwen3.x route on the pre-existing effort spelling", () => {
-        withEnv({...chatGateway, [NUWAX_MODEL_ENV_VAR]: "qwen3.8-27b"}, () => {
-            expect(readGatewayConfigFromEnv()?.config).not.toHaveProperty("thinking_off");
-            expect(autoThinkingOff("qwen3.8-27b")).toBeUndefined();
-        });
-    });
-
-    it("keeps an explicit declaration over the derived one", () => {
-        withEnv({
-            ...chatGateway,
-            [NUWAX_THINKING_OFF_ENV_VAR]: '{"qwen3.8-27b":"chat_template_kwargs"}',
-        }, () => {
-            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual({
-                "qwen3.8-27b": "chat_template_kwargs",
-            });
-        });
-    });
-
-    it("derives only on the chat wire", () => {
-        withEnv({...chatGateway, [CODEX_WIRE_API_ENV_VAR]: "responses"}, () => {
             expect(readGatewayConfigFromEnv()?.config).not.toHaveProperty("thinking_off");
         });
     });
 
-    it("keeps the vendor prefix in the key and skips unknown models", () => {
-        expect(autoThinkingOff("qwen/qwen4-35b-a3b")).toEqual({
-            "qwen/qwen4-35b-a3b": "chat_template_kwargs",
+    it.each([
+        ["qwen4-35b-a3b", "responses", undefined],
+        ["qwen4-35b-a3b", "chat", "genai"],
+        ["qwen4-35b-a3b", "chat", "native"],
+        [undefined, "chat", undefined],
+    ] as const)("keeps other wires, bridges and empty models unchanged (%s, %s, %s)", (model, wire, bridge) => {
+        expect(verifiedThinkingOff(model, wire, bridge)).toBeUndefined();
+    });
+
+    it("keeps an explicit declaration over the verified mapping", () => {
+        const raw = '{"qwen3.8-27b":"chat_template_kwargs"}';
+        withEnv({...chatGateway, [NUWAX_MODEL_ENV_VAR]: "qwen4-35b-a3b", [NUWAX_THINKING_OFF_ENV_VAR]: raw}, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual(JSON.parse(raw));
         });
-        expect(autoThinkingOff("Qwen4-72B")).toEqual({"Qwen4-72B": "chat_template_kwargs"});
-        expect(autoThinkingOff("glm-5.3")).toBeUndefined();
-        expect(autoThinkingOff(undefined)).toBeUndefined();
+    });
+
+    it("disables inference with an explicit empty map", () => {
+        withEnv({...chatGateway, [NUWAX_MODEL_ENV_VAR]: "qwen4-35b-a3b", [NUWAX_THINKING_OFF_ENV_VAR]: "{}"}, () => {
+            expect(readGatewayConfigFromEnv()?.config).not.toHaveProperty("thinking_off");
+        });
+    });
+    it("rejects a nonempty override without a gateway", () => {
+        withEnv({[NUWAX_THINKING_OFF_ENV_VAR]: JSON.stringify(qwen4Mapping)}, () => {
+            expect(() => readGatewayConfigFromEnv()).toThrow(/requires NUWAX_BASE_URL or CODEX_BASE_URL/);
+        });
     });
 });

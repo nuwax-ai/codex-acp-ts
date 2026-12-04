@@ -8,6 +8,7 @@ import {
 } from "../../ModelConfigOption";
 import type {Model, ReasoningEffortOption, Turn} from "../../app-server/v2";
 import {LEGACY_SET_SESSION_MODEL_METHOD} from "../../AcpExtensions";
+import {ModelId} from "../../ModelId";
 import {
     COLLABORATION_MODE_CONFIG_ID,
     PLAN_COLLABORATION_MODE,
@@ -423,9 +424,11 @@ describe("Session config options", () => {
 
     it("keeps an explicit off intent across a model switch when the route declares a mechanism", async () => {
         const {fast, slow} = buildModels();
-        const {codexAcpAgent} = await createSession("fast-model[none]", [fast, slow]);
         vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
+        vi.stubEnv("NUWAX_BASE_URL", "https://example.test/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
         vi.stubEnv("NUWAX_THINKING_OFF", '{"slow-model":"chat_template_kwargs"}');
+        const {codexAcpAgent} = await createSession("fast-model[none]", [fast, slow]);
 
         await codexAcpAgent.setSessionConfigOption({
             sessionId: "session-id",
@@ -454,9 +457,11 @@ describe("Session config options", () => {
 
     it("accepts an explicit none effort on a route with a declared mechanism only", async () => {
         const {fast} = buildModels();
-        const {codexAcpAgent, codexAcpClient} = await createSession("fast-model[medium]", [fast]);
         vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
+        vi.stubEnv("NUWAX_BASE_URL", "https://example.test/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
         vi.stubEnv("NUWAX_THINKING_OFF", '{"fast-model":"chat_template_kwargs"}');
+        const {codexAcpAgent, codexAcpClient} = await createSession("fast-model[medium]", [fast]);
         vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([fast]);
 
         await codexAcpAgent.unstable_setSessionModel({
@@ -464,6 +469,58 @@ describe("Session config options", () => {
             modelId: "fast-model[none]",
         });
         expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("fast-model[none]");
+    });
+
+    it("retains Off on the verified Qwen4 route when switching from Qwen3.8", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://m10092.nuwax.com/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_MODEL", "qwen4-35b-a3b");
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "1");
+        const qwen3 = createTestModel({
+            id: "qwen3.8-27b", supportedReasoningEfforts: [{reasoningEffort: "none", description: "Off"}],
+        });
+        const qwen4 = createTestModel({id: "qwen4-35b-a3b", supportedReasoningEfforts: [highEffort], defaultReasoningEffort: "high"});
+        const {codexAcpAgent, codexAcpClient} = await createSession("qwen4-35b-a3b[none]", [qwen3, qwen4]);
+        const gatewayId = codexAcpClient.getModelProvider();
+        expect(gatewayId).not.toBeNull();
+        expect(codexAcpClient.getModelProviderOverrides(gatewayId)).toMatchObject({
+            model_providers: {[gatewayId ?? ""]: {thinking_off: {"qwen4-35b-a3b": "chat_template_kwargs"}}},
+        });
+        for (const model of [qwen4, qwen3, qwen4]) {
+            const response = await codexAcpAgent.setSessionConfigOption({sessionId: "session-id", configId: MODEL_CONFIG_ID, value: model.id});
+            expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe(`${model.id}[none]`);
+            expect(response.configOptions?.find(option => option.id === REASONING_EFFORT_CONFIG_ID)).toMatchObject({
+                currentValue: "none",
+                options: expect.arrayContaining([expect.objectContaining({value: "none"})]),
+            });
+        }
+        vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([qwen3, qwen4]);
+        await codexAcpAgent.unstable_setSessionModel({sessionId: "session-id", modelId: "qwen4-35b-a3b[none]"});
+    });
+
+    it.each([
+        ["@nuwax-ai/nuwax-harness-acp-ts/0.18.84 (macOS)", false],
+        ["@nuwax-ai/nuwax-harness-acp-ts/0.18.85 (macOS)", true],
+        ["codex_cli_rs/0.0.0 (macOS)", false],
+    ] as const)("checks the running engine before using thinking_off (%s)", async (userAgent, supported) => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://m10092.nuwax.com/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_MODEL", "qwen4-35b-a3b");
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        vi.spyOn(client.appServerClient, "initialize").mockResolvedValue({
+            userAgent, codexHome: "/test/home", platformFamily: "unix", platformOs: "macos",
+        });
+        await client.initialize({});
+        const provider = client.getModelProvider();
+        const checkOff = () => client.assertThinkingOffSupported(provider, ModelId.create("qwen4-35b-a3b", "none"));
+        if (supported) {
+            expect(checkOff).not.toThrow();
+        } else {
+            expect(checkOff).toThrow(/requires Nuwax Harness 0\.18\.85/);
+        }
+        expect(() => client.assertThinkingOffSupported(provider, ModelId.withDefaultEffort("qwen4-35b-a3b"))).not.toThrow();
+        expect(() => client.assertThinkingOffSupported(provider, ModelId.create("qwen3.8-27b", "none"))).not.toThrow();
     });
 
     it("still refuses none without a declared mechanism", async () => {

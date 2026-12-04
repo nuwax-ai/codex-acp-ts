@@ -279,7 +279,7 @@ spellings. Both set to different values → startup error (split-brain guard).
 | `NUWAX_DISABLE_THINKING` | `true` = force reasoning effort to `none`. |
 | `NUWAX_MODEL_REASONING_EFFORT` | Reasoning effort override. |
 | `NUWAX_REASONING_EFFORT_LEVELS` | Comma-separated tier list for validation. `NUWAX_` only. |
-| `NUWAX_THINKING_OFF` | Per-model Chat off mechanism, JSON: `{"qwen4-35b-a3b":"chat_template_kwargs"}`. Passed through as the provider's `thinking_off`; chat wire + rig bridge only. `NUWAX_` only (2026-12-04). Unset, the adapter derives `chat_template_kwargs` for `qwen4*` models on the chat wire; Qwen3.x keeps `none`. |
+| `NUWAX_THINKING_OFF` | Exact model ID to Chat off mechanism, for example `{"qwen4-35b-a3b":"chat_template_kwargs"}`. Applies to rig Chat. Set `{}` to disable inference. With the variable unset, the adapter applies the verified mapping wherever the gateway serves exactly `qwen4-35b-a3b` (any deployment; other Qwen4 ids are not inferred). Sending Off with the map requires the running Harness to report version 0.18.85 or later. |
 | `NUWAX_TOOL_SEARCH` | `false` = expose MCP tools directly. |
 
 ### Sandbox presets (fork, 2026-11-14)
