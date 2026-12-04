@@ -209,7 +209,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
 
     const apiKey = readAnyApiKey();
     const maxOutputTokens = getEnvMaxOutputTokens();
-    const thinkingOff = getEnvThinkingOff();
+    let thinkingOff = getEnvThinkingOff();
     if (thinkingOff !== undefined) {
         // The engine enforces the same rule at config load; failing here names
         // the variable instead of surfacing it from the child process.
@@ -232,6 +232,19 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
             logger.log(
                 `${NUWAX_THINKING_OFF_ENV_VAR} is set while a custom engine path is in use `
                 + `(${customBinary}); an engine older than 0.18.85 ignores \`thinking_off\` silently.`,
+            );
+        }
+    } else if (wireApi === "chat" && (bridge === undefined || bridge === "rig")) {
+        // No explicit declaration: derive the family's known mechanism, so the
+        // platform's existing "disable thinking" flag is enough for a Qwen4
+        // route. Only the chat wire through the rig bridge applies the map, and
+        // the derivation is scoped to that pair here.
+        const derived = autoThinkingOff(getEnvModel());
+        if (derived !== undefined) {
+            thinkingOff = derived;
+            logger.log(
+                `Derived thinking_off for the chat wire: ${JSON.stringify(derived)} `
+                + `(explicit ${NUWAX_THINKING_OFF_ENV_VAR} overrides it).`,
             );
         }
     }
@@ -349,6 +362,28 @@ export function getEnvThinkingOff(): Record<string, ThinkingOffMechanism> | unde
         );
     }
     return mechanisms;
+}
+
+/**
+ * The Chat off mechanism a model family is known to take, derived without any
+ * operator configuration.
+ *
+ * Qwen4 is the motivating case: its template dropped the `reasoning_effort`
+ * vocabulary, and a vLLM deployment validates the field twice — the request
+ * schema accepts `none` and rejects `off`, the template the reverse — so no
+ * effort word works. `chat_template_kwargs.enable_thinking = false` is the
+ * template switch that does.
+ *
+ * Scoped to `qwen4*` on purpose. Qwen3.x still takes
+ * `reasoning_effort: "none"`, so deriving for it would change a working route;
+ * an explicit `NUWAX_THINKING_OFF` always wins.
+ */
+export function autoThinkingOff(model: string | null | undefined): Record<string, ThinkingOffMechanism> | undefined {
+    if (!model) return undefined;
+    // The engine keys the map by the exact model id sent on the wire, so the
+    // key keeps any `vendor/` prefix; the family check reads the last segment.
+    const name = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+    return /^qwen4/i.test(name) ? {[model]: "chat_template_kwargs"} : undefined;
 }
 
 /**

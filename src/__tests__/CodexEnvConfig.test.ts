@@ -12,6 +12,7 @@ import {
     getEnvModel,
     getEnvProviderId,
     getEnvReasoningEffort,
+    autoThinkingOff,
     getEnvReasoningEffortLevels,
     getEnvThinkingOff,
     isThinkingDisabled,
@@ -512,5 +513,54 @@ describe("NUWAX_THINKING_OFF", () => {
         }, () => {
             expect(() => readGatewayConfigFromEnv()).toThrow(/rig bridge only/);
         });
+    });
+});
+
+describe("auto-derived thinking_off", () => {
+    const chatGateway = {
+        [CODEX_BASE_URL_ENV_VAR]: "https://api.example.com",
+        [CODEX_WIRE_API_ENV_VAR]: "chat",
+        [NUWAX_MODEL_ENV_VAR]: "qwen4-35b-a3b",
+    };
+
+    it("derives chat_template_kwargs for a qwen4 route without configuration", () => {
+        withEnv(chatGateway, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual({
+                "qwen4-35b-a3b": "chat_template_kwargs",
+            });
+        });
+    });
+
+    it("leaves a qwen3.x route on the pre-existing effort spelling", () => {
+        withEnv({...chatGateway, [NUWAX_MODEL_ENV_VAR]: "qwen3.8-27b"}, () => {
+            expect(readGatewayConfigFromEnv()?.config).not.toHaveProperty("thinking_off");
+            expect(autoThinkingOff("qwen3.8-27b")).toBeUndefined();
+        });
+    });
+
+    it("keeps an explicit declaration over the derived one", () => {
+        withEnv({
+            ...chatGateway,
+            [NUWAX_THINKING_OFF_ENV_VAR]: '{"qwen3.8-27b":"chat_template_kwargs"}',
+        }, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual({
+                "qwen3.8-27b": "chat_template_kwargs",
+            });
+        });
+    });
+
+    it("derives only on the chat wire", () => {
+        withEnv({...chatGateway, [CODEX_WIRE_API_ENV_VAR]: "responses"}, () => {
+            expect(readGatewayConfigFromEnv()?.config).not.toHaveProperty("thinking_off");
+        });
+    });
+
+    it("keeps the vendor prefix in the key and skips unknown models", () => {
+        expect(autoThinkingOff("qwen/qwen4-35b-a3b")).toEqual({
+            "qwen/qwen4-35b-a3b": "chat_template_kwargs",
+        });
+        expect(autoThinkingOff("Qwen4-72B")).toEqual({"Qwen4-72B": "chat_template_kwargs"});
+        expect(autoThinkingOff("glm-5.3")).toBeUndefined();
+        expect(autoThinkingOff(undefined)).toBeUndefined();
     });
 });
