@@ -302,7 +302,15 @@ export function getEnvMaxOutputTokens(): number | undefined {
     return n;
 }
 
-export type ThinkingOffMechanism = "chat_template_kwargs";
+/** The engine's mechanism vocabulary (`codex_client::ThinkingOff`): the template
+ * switch for vLLM/sglang/Qwen deployments, or the OpenAI word for a gateway
+ * verified to take it. The adapter infers neither; the operator declares one. */
+export const THINKING_OFF_MECHANISMS = ["chat_template_kwargs", "none"] as const;
+export type ThinkingOffMechanism = (typeof THINKING_OFF_MECHANISMS)[number];
+
+export function isThinkingOffMechanism(value: unknown): value is ThinkingOffMechanism {
+    return typeof value === "string" && (THINKING_OFF_MECHANISMS as readonly string[]).includes(value);
+}
 
 /**
  * Parses `NUWAX_THINKING_OFF` into the per-model mechanism map the provider
@@ -340,22 +348,22 @@ function parseThinkingOff(name: string): Record<string, ThinkingOffMechanism> | 
     } catch {
         throw new Error(
             `Invalid ${name}; expected a JSON object such as `
-            + `{"<model>":"chat_template_kwargs"}.`,
+            + `{"<model>":"chat_template_kwargs"} or {"<model>":"none"}.`,
         );
     }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error(
             `Invalid ${name}; expected a JSON object mapping model ids `
-            + `to "chat_template_kwargs".`,
+            + `to "chat_template_kwargs" or "none".`,
         );
     }
     return Object.fromEntries(Object.entries(parsed).map(([model, mechanism]) => {
         if (model.trim() === "" || model !== model.trim()) {
             throw new Error(`Invalid ${name}: model ids must be nonempty and have no surrounding whitespace.`);
         }
-        if (mechanism !== "chat_template_kwargs") {
+        if (!isThinkingOffMechanism(mechanism)) {
             throw new Error(
-                `Invalid ${name} for model \`${model}\`: expected "chat_template_kwargs".`,
+                `Invalid ${name} for model \`${model}\`: expected "chat_template_kwargs" or "none".`,
             );
         }
         return [model, mechanism] as const;

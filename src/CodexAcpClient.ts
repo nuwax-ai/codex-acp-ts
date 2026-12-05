@@ -15,7 +15,8 @@ import type {
     CodexAppServerClient,
     ElicitationHandler,
 } from "./CodexAppServerClient";
-import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv} from "./CodexEnvConfig";
+import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, isThinkingOffMechanism,
+} from "./CodexEnvConfig";
 import type {McpServerStartupWaitOptions, McpStartupResult} from "./mcp/McpStartupTracker";
 import open from "open";
 import type {Disposable} from "vscode-jsonrpc";
@@ -1312,7 +1313,7 @@ export class CodexAcpClient {
         if (!isRigChat(declared)) return OffDecision.NotChat;
         if (declared["reasoning_can_disable"] === false) return OffDecision.Refused;
         const mechanisms = declared["thinking_off"];
-        if (isJsonObject(mechanisms) && Object.hasOwn(mechanisms, model) && mechanisms[model] === "chat_template_kwargs") {
+        if (isJsonObject(mechanisms) && isThinkingOffMechanism(mechanisms[model])) {
             return OffDecision.Mechanism;
         }
         return OffDecision.Unknown;
@@ -2116,9 +2117,10 @@ function isRigChat(config: JsonObject | undefined): config is JsonObject {
         && (config["experimental_bridge"] == null || config["experimental_bridge"] === "rig");
 }
 
+/** Model ids with any declared off mechanism (both spellings turn it off). */
 function templateThinkingOffModels(mechanisms: JsonValue | undefined): string[] {
     return isJsonObject(mechanisms)
-        ? Object.keys(mechanisms).filter(model => mechanisms[model] === "chat_template_kwargs")
+        ? Object.keys(mechanisms).filter(model => isThinkingOffMechanism(mechanisms[model]))
         : [];
 }
 

@@ -510,9 +510,16 @@ describe("NUWAX_THINKING_OFF_STYLE", () => {
         });
     });
 
+    it("accepts the OpenAI spelling `none` as a declared mechanism (2026-12-05)", () => {
+        withEnv({...chatGateway, [NUWAX_THINKING_OFF_STYLE_ENV_VAR]: '{"qwen3.8-27b":"none"}'}, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_off).toEqual({"qwen3.8-27b": "none"});
+        });
+    });
+
     it.each([
         ['"chat_template_kwargs"', /expected a JSON object/],
-        ['{"qwen4-35b-a3b":"enable_thinking"}', /expected "chat_template_kwargs"/],
+        ['{"qwen4-35b-a3b":"enable_thinking"}', /expected "chat_template_kwargs" or "none"/],
+        ['{"qwen3.8-27b":"off"}', /expected "chat_template_kwargs" or "none"/],
         ['{"":"chat_template_kwargs"}', /model ids must be nonempty/],
         ['{" qwen4":"chat_template_kwargs"}', /surrounding whitespace/],
     ])("fails fast on %s", (raw, pattern) => {

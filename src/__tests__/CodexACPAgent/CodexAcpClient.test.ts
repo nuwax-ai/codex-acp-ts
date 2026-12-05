@@ -4858,9 +4858,10 @@ describe("CodexAcpClient.offDecision (plan §2.0)", () => {
         await refused.initialize({});
         expect(decision(refused, "m")).toBe("refused");
 
-        const mechanism = clientWithProvider(provider({thinking_off: {m: "chat_template_kwargs"}}));
+        const mechanism = clientWithProvider(provider({thinking_off: {m: "chat_template_kwargs", n: "none"}}));
         await mechanism.initialize({});
         expect(decision(mechanism, "m")).toBe("mechanism");
+        expect(decision(mechanism, "n")).toBe("mechanism");
         expect(decision(mechanism, "other")).toBe("unknown");
 
         const plain = clientWithProvider(provider({}));
