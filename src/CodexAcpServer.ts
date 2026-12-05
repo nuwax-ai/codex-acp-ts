@@ -3162,16 +3162,29 @@ export class CodexAcpServer {
         // the model and the operator's intent are both known, and name the knob
         // to fix — the engine's tier gate would otherwise reject the first
         // request with a tier list and no hint about NUWAX_DISABLE_THINKING.
-        if (effort === "none" && !this.routeAcceptsOff(sessionState, model.id)) {
+        // Rig Chat: refuse only when the route *says* so (`reasoning_can_disable
+        // = false`); an unknown route is left to the engine, which may still
+        // send a verified `none` or fall back with a notice. Other wires keep
+        // the pre-existing rule: a model whose tier list has no `none` always
+        // thinks, and the operator's DISABLE_THINKING is a configuration error.
+        if (effort === "none") {
             const decision = this.offDecision(sessionState, model.id);
-            throw new Error(
-                decision === OffDecision.Refused
-                    ? `Reasoning cannot be turned off on this route: model \`${model.id}\` has reasoning_can_disable = false. `
-                        + "Unset it, or pick a model that supports disabling thinking."
-                    : `NUWAX_DISABLE_THINKING is set, but model \`${model.id}\` always thinks and cannot turn it off `
+            if (decision === OffDecision.Refused) {
+                throw new Error(
+                    `Reasoning cannot be turned off on this route: model \`${model.id}\` has reasoning_can_disable = false. `
+                        + "Unset it, or pick a model that supports disabling thinking.",
+                );
+            }
+            if (decision === OffDecision.NotChat
+                && isThinkingDisabled()
+                && model.supportedReasoningEfforts.length > 0
+                && !model.supportedReasoningEfforts.some(option => option.reasoningEffort === "none")) {
+                throw new Error(
+                    `NUWAX_DISABLE_THINKING is set, but model \`${model.id}\` always thinks and cannot turn it off `
                         + `(it takes ${model.supportedReasoningEfforts.map(option => option.reasoningEffort).join(", ")}). `
                         + "Unset NUWAX_DISABLE_THINKING, or pick a model that supports disabling thinking.",
-            );
+                );
+            }
         }
         sessionState.currentModelId = ModelId.fromComponents(model, effort).toString();
         if (!isDefaultEffort(effort)) sessionState.clearReasoningEffort = false;

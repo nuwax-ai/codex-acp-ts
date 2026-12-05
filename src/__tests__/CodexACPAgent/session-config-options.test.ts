@@ -634,3 +634,41 @@ describe("Session config options", () => {
         })).rejects.toThrow();
     });
 });
+
+describe("explicit Off across wires (plan §2.0)", () => {
+    const lowEffort2 = {reasoningEffort: "low", description: "Fast"};
+    const highEffort2 = {reasoningEffort: "high", description: "Thorough"};
+
+    it("non-Chat wire: a model whose tier list has no `none` still refuses DISABLE_THINKING at selection (baseline rule)", async () => {
+        vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/anthropic");
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "1");
+        const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "high"});
+        const {codexAcpAgent} = await createSession("GLM-5.3-Flash[high]", [glm]);
+        // Baseline: the effort list has no `none`, so the selection is invalid
+        // params (the "always thinks" wording is the DISABLE_THINKING apply
+        // path, exercised by the model-switch tests below).
+        await expect(codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "none",
+        })).rejects.toThrow();
+    });
+
+    it("non-Chat wire: switching onto a model without `none` falls to that model's default tier (baseline behaviour)", async () => {
+        // Baseline: `routeCanTurnOff` was mechanism-only, so on the Anthropic
+        // wire the switch fell through to findSupportedEffort ?? default. The
+        // "always thinks" refusal belongs to the session/model apply path
+        // (applyModelAndEffort), not to the switch itself.
+        vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/anthropic");
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "1");
+        const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "high"});
+        const other = createTestModel({id: "Other-Model", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "low"});
+        const {codexAcpAgent} = await createSession("Other-Model[low]", [glm, other]);
+        await codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id", configId: MODEL_CONFIG_ID, value: "GLM-5.3-Flash",
+        });
+        // the current tier (`low`) is supported by the target model, so it is kept
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("GLM-5.3-Flash[low]");
+    });
+
+});

@@ -4830,3 +4830,49 @@ describe('ACP server test', { timeout: 40_000 }, () => {
         });
     });
 });
+
+describe("CodexAcpClient.offDecision (plan §2.0)", () => {
+    // The authenticate path builds the provider from routing params only; the
+    // declarations reach the provider through the engine's config, which in
+    // the adapter is `this.config` (from NUWAX_CONFIG / config.toml). Seed it
+    // the way the server does: `initialize()` loads `config` into the client.
+    function clientWithProvider(config: Record<string, unknown>) {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        const init = client.initialize.bind(client);
+        vi.spyOn(client, "initialize").mockImplementation(async (opts) => {
+            await init(opts);
+            (client as unknown as {config: unknown}).config = config;
+        });
+        return client;
+    }
+    const provider = (fields: Record<string, unknown>, wireApi = "chat") => ({
+        model_providers: {gw: {name: "gw", base_url: "https://gw.example/v1", wire_api: wireApi, ...fields}},
+        model_provider: "gw",
+    });
+    const decision = (client: ReturnType<typeof clientWithProvider>, model: string) =>
+        client.offDecision("gw", model);
+
+    it("reads the decision from the configured provider", async () => {
+        const refused = clientWithProvider(provider({reasoning_can_disable: false, reasoning_effort_levels: ["low"]}));
+        await refused.initialize({});
+        expect(decision(refused, "m")).toBe("refused");
+
+        const mechanism = clientWithProvider(provider({thinking_off: {m: "chat_template_kwargs"}}));
+        await mechanism.initialize({});
+        expect(decision(mechanism, "m")).toBe("mechanism");
+        expect(decision(mechanism, "other")).toBe("unknown");
+
+        const plain = clientWithProvider(provider({}));
+        await plain.initialize({});
+        expect(decision(plain, "m")).toBe("unknown");
+        expect(plain.routeIsRigChat("gw")).toBe(true);
+    });
+
+    it("is not-chat for the Anthropic wire", async () => {
+        const anthropic = clientWithProvider(provider({}, "anthropic"));
+        await anthropic.initialize({});
+        expect(decision(anthropic, "m")).toBe("not_chat");
+        expect(anthropic.routeIsRigChat("gw")).toBe(false);
+    });
+});
