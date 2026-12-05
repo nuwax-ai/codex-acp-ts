@@ -22,6 +22,7 @@ import type {
     ItemStartedNotification,
     ThreadItem,
     ModelReroutedNotification,
+    ReasoningControlNotification,
     ReasoningSummaryPartAddedNotification,
     ReasoningSummaryTextDeltaNotification,
     ReasoningTextDeltaNotification,
@@ -815,6 +816,8 @@ export class CodexEventHandler {
                 return this.createReasoningSectionBreakEvent(notification.params);
             case "model/rerouted":
                 return this.createModelReroutedEvent(notification.params);
+            case "reasoningControl":
+                return this.createReasoningControlEvent(notification.params);
             case "fuzzyFileSearch/sessionUpdated":
                 return this.renderer.render(this.itemStreams.fuzzySearches.updated(notification.params));
             case "fuzzyFileSearch/sessionCompleted":
@@ -987,6 +990,37 @@ export class CodexEventHandler {
             return this.createSessionFailureUpdate(this.recordSessionNotice(event.message));
         }
         return createAgentTextMessageChunk(`Warning: ${event.message}\n\n`);
+    }
+
+    /**
+     * Fork (2026-12-05, plan §2.0): the engine sent an explicit off with the
+     * vendor default because the route has no known off encoding. Carried on
+     * `session_info_update._meta.codex.reasoningControl` with the turn id so
+     * the host dedupes per turn; the engine already emits it once per turn,
+     * so no suppression here. Never an assistant message; the turn continues
+     * normally and the session's Off choice is left as set. Hosts that did
+     * not negotiate notices get nothing — a chat bubble would read as the
+     * model's own words.
+     */
+    private createReasoningControlEvent(event: ReasoningControlNotification): UpdateSessionEvent | null {
+        if (event.effective !== "vendor_default") return null;
+        if (!this.supportsNotices) return null;
+        const reason = event.reason === "capability_without_encoding"
+            ? "The provider says this model can be turned off but names no off encoding, and no verified route matched."
+            : "No off encoding is known for this model on this route.";
+        return this.createCodexSessionInfoUpdate({
+            reasoningControl: {
+                turnId: event.turnId,
+                requested: event.requested,
+                effective: event.effective,
+                reason: event.reason,
+            },
+            ...createSessionNotice(
+                "info",
+                "Reasoning left at the vendor default",
+                `Thinking was asked to be off, but this request went out without an off switch: ${reason} The deployment default decides. To turn it off explicitly, set NUWAX_THINKING_OFF_STYLE for this model.`,
+            ),
+        });
     }
 
     private createModelReroutedEvent(event: ModelReroutedNotification): UpdateSessionEvent {

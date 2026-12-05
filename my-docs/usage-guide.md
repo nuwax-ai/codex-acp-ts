@@ -141,7 +141,7 @@ provider 的模型",不会切端点。
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 可选:模型真实上下文窗口(token)。非目录模型建议显式给,压缩阈值由它派生 |
 | `NUWAX_MODEL_REASONING_EFFORT` | 推理力度:`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` 等;不设则不发档位字段、由平台默认执行(ACP 侧另有 `NUWAX_DISABLE_THINKING`,见 §2.3) |
 | `NUWAX_REASONING_EFFORT_LEVELS` | 可选:逗号分隔的档位表,声明该网关模型**真实接受**的档位(如 GLM-5.3-Flash 是 `low,high,max`)。常用档位词是 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra`;`none` / `off` 不是档位,写进去会报错(引擎判定:这两个词描述的是"能否关思考"这一独立轴,不是档位)。声明后,选了表里没有的档位、或关思考,都会在**请求发出前**报错(指出缺哪个档位),而不是被网关静默映射成别的档位——直连官方端点也可能不校验(实测对 `medium`/`minimal`/`ultra` 一律返回 200),所以 200 不代表档位被采纳。不设则保持宽松、不校验 |
-| `NUWAX_THINKING_OFF` | 可选。按精确模型 ID 声明 rig Chat 线的关闭方式，如 `{"qwen4-35b-a3b":"chat_template_kwargs"}`。`{}` 停用自动推导。未设置时,只要网关服务的模型**精确**是 `qwen4-35b-a3b` 就自动配置(与部署地址无关;其它 Qwen4 id 不推导,需显式配置)。使用该机制发送明确关闭请求时，运行的 Harness 必须报告 0.18.85 或更新版本。 |
+| `NUWAX_THINKING_OFF_STYLE` | 可选。按精确模型 ID 声明 rig Chat 线的关闭方式，如 `{"qwen4-35b-a3b":"chat_template_kwargs"}`。旧名 `NUWAX_THINKING_OFF` 仍可用（两者都设且解析后相同视为一致，不同则点名两个变量报错）。**不再自动推导**：未声明的模型显式关闭时不发开关，引擎回退厂商默认并提示"本轮使用厂商默认"。使用该机制发送明确关闭请求需要运行中的 Harness 包含 2026-12-05 之后的 thinking_off 决策逻辑。 |
 
 `NUWAX_REASONING_EFFORT_LEVELS` 必须能附着到一个 provider:随网关启动组使用,或配合
 `-c model_provider=<id>`。纯 config.toml 选 provider 时**不要用**这个环境变量

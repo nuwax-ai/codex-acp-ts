@@ -4238,10 +4238,13 @@ describe('ACP server test', { timeout: 40_000 }, () => {
             });
         });
 
-        it('falls back to a tier the gateway declared it takes', () => {
+        it('does not pick the first declared tier: the list validates, it does not choose (2026-12-05)', () => {
+            // Plan §2.0: `NUWAX_REASONING_EFFORT_LEVELS` answers which tiers may
+            // pass the gate. Picking its first entry made a validation list choose
+            // the session's effort; the sentinel lets the vendor default apply.
             withEnv({NUWAX_REASONING_EFFORT_LEVELS: 'low,high,max'}, () => {
                 const result = fixture.getCodexAcpClient().createModelId(mockModels, 'GLM-5.3-Flash', null);
-                expect(result).toEqual(ModelId.create('GLM-5.3-Flash', 'low'));
+                expect(result).toEqual(ModelId.withDefaultEffort('GLM-5.3-Flash'));
             });
         });
 

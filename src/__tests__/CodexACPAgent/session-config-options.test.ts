@@ -471,7 +471,11 @@ describe("Session config options", () => {
         expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("fast-model[none]");
     });
 
-    it("retains Off on the verified Qwen4 route when switching from Qwen3.8", async () => {
+    it("retains an explicit Off across a model switch on the rig Chat wire without inferring any mechanism", async () => {
+        // Plan §2.0 (2026-12-05): no inference — the provider carries only what
+        // the operator declared. The off intent still survives a model switch
+        // (the engine resolves the encoding per request), and the option list
+        // offers Off on a Chat route that is not known to refuse it.
         vi.stubEnv("NUWAX_BASE_URL", "https://m10092.nuwax.com/v1");
         vi.stubEnv("NUWAX_WIRE_API", "chat");
         vi.stubEnv("NUWAX_MODEL", "qwen4-35b-a3b");
@@ -483,19 +487,33 @@ describe("Session config options", () => {
         const {codexAcpAgent, codexAcpClient} = await createSession("qwen4-35b-a3b[none]", [qwen3, qwen4]);
         const gatewayId = codexAcpClient.getModelProvider();
         expect(gatewayId).not.toBeNull();
-        expect(codexAcpClient.getModelProviderOverrides(gatewayId)).toMatchObject({
-            model_providers: {[gatewayId ?? ""]: {thinking_off: {"qwen4-35b-a3b": "chat_template_kwargs"}}},
-        });
+        const overrides = codexAcpClient.getModelProviderOverrides(gatewayId);
+        expect(JSON.stringify(overrides)).not.toContain("thinking_off");
         for (const model of [qwen4, qwen3, qwen4]) {
             const response = await codexAcpAgent.setSessionConfigOption({sessionId: "session-id", configId: MODEL_CONFIG_ID, value: model.id});
             expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe(`${model.id}[none]`);
-            expect(response.configOptions?.find(option => option.id === REASONING_EFFORT_CONFIG_ID)).toMatchObject({
-                currentValue: "none",
-                options: expect.arrayContaining([expect.objectContaining({value: "none"})]),
-            });
+            // The option list shows the session's Off; offering Off as a
+            // *choice* needs a declared mechanism (see the option-list rule).
+            expect(response.configOptions?.find(option => option.id === REASONING_EFFORT_CONFIG_ID)).toMatchObject({currentValue: "none"});
         }
         vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([qwen3, qwen4]);
         await codexAcpAgent.unstable_setSessionModel({sessionId: "session-id", modelId: "qwen4-35b-a3b[none]"});
+    });
+
+    it("accepts an Off at selection time on a Chat route that declares no refusal, and leaves the encoding to the engine", async () => {
+        // Plan §2.0: without `reasoning_can_disable = false` the adapter does not
+        // second-guess the route; the engine resolves mechanism / verified `none`
+        // / vendor default and reports a fallback if that is what happened.
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_DISABLE_THINKING", "1");
+        const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+        const {codexAcpAgent} = await createSession("GLM-5.3-Flash[high]", [glm]);
+        const response = await codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "none",
+        });
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("GLM-5.3-Flash[none]");
+        expect(response.configOptions?.find(option => option.id === REASONING_EFFORT_CONFIG_ID)).toMatchObject({currentValue: "none"});
     });
 
     it("dispatches an explicit off prompt on a thinking_off route whatever version the engine reports", async () => {

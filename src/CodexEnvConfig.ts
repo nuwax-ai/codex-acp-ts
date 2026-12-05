@@ -62,6 +62,8 @@ export const NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR = "NUWAX_REASONING_EFFORT_LEV
  * the engine refuses any other combination at config load. No `CODEX_*`
  * spelling: there is no legacy name.
  */
+export const NUWAX_THINKING_OFF_STYLE_ENV_VAR = "NUWAX_THINKING_OFF_STYLE";
+/** @deprecated shipped in 1.2.72; kept as an alias. Equal after parsing is fine; a conflict names both. */
 export const NUWAX_THINKING_OFF_ENV_VAR = "NUWAX_THINKING_OFF";
 
 /**
@@ -179,7 +181,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
     const explicitThinkingOff = getEnvThinkingOff();
     if (!baseUrl.value) {
         if (explicitThinkingOff && Object.keys(explicitThinkingOff).length > 0) {
-            throw new Error(`${NUWAX_THINKING_OFF_ENV_VAR} requires ${NUWAX_BASE_URL_ENV_VAR} or ${CODEX_BASE_URL_ENV_VAR} to bind it to a gateway.`);
+            throw new Error(`${THINKING_OFF_SPELLINGS} require ${NUWAX_BASE_URL_ENV_VAR} or ${CODEX_BASE_URL_ENV_VAR} to bind them to a gateway.`);
         }
         if (bridge !== undefined) {
             throw new Error(`${NUWAX_BASE_URL_ENV_VAR}/${CODEX_BASE_URL_ENV_VAR} is required for the environment gateway when a bridge (${NUWAX_BRIDGE_ENV_VAR}/${CODEX_BRIDGE_ENV_VAR}) is set.`);
@@ -213,17 +215,20 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
 
     const apiKey = readAnyApiKey();
     const maxOutputTokens = getEnvMaxOutputTokens();
-    const thinkingOff = explicitThinkingOff ?? verifiedThinkingOff(getEnvModel(), wireApi, bridge);
+    // Plan §2.0 (2026-12-04): no inference. An unlisted model sends nothing
+    // for an explicit off and the engine reports the vendor-default fallback;
+    // the switch is sent only when the operator declared it.
+    const thinkingOff = explicitThinkingOff;
     const hasThinkingOff = thinkingOff !== undefined && Object.keys(thinkingOff).length > 0;
     if (hasThinkingOff) {
         if (wireApi !== "chat") {
             throw new Error(
-                `${NUWAX_THINKING_OFF_ENV_VAR} applies to the chat wire only; this gateway uses "${wireApi}".`,
+                `${THINKING_OFF_SPELLINGS} apply to the chat wire only; this gateway uses "${wireApi}".`,
             );
         }
         if (bridge === "genai" || bridge === "native") {
             throw new Error(
-                `${NUWAX_THINKING_OFF_ENV_VAR} is implemented by the rig bridge only; `
+                `${THINKING_OFF_SPELLINGS} are implemented by the rig bridge only; `
                 + `unset ${NUWAX_BRIDGE_ENV_VAR} or set it to "rig".`,
             );
         }
@@ -306,66 +311,55 @@ export type ThinkingOffMechanism = "chat_template_kwargs";
  * is only noticed by packet capture.
  */
 export function getEnvThinkingOff(): Record<string, ThinkingOffMechanism> | undefined {
-    const raw = process.env[NUWAX_THINKING_OFF_ENV_VAR]?.trim();
+    const style = parseThinkingOff(NUWAX_THINKING_OFF_STYLE_ENV_VAR);
+    const legacy = parseThinkingOff(NUWAX_THINKING_OFF_ENV_VAR);
+    if (style === undefined) return legacy;
+    if (legacy === undefined) return style;
+    const sameKeys = new Set(Object.keys(style));
+    const conflict =
+        [...sameKeys].some(key => style[key] !== legacy[key])
+        || Object.keys(legacy).some(key => !sameKeys.has(key));
+    if (conflict) {
+        throw new Error(
+            `${NUWAX_THINKING_OFF_STYLE_ENV_VAR} and ${NUWAX_THINKING_OFF_ENV_VAR} disagree; `
+            + "unset the deprecated one or make both the same JSON object.",
+        );
+    }
+    logger.log(`${NUWAX_THINKING_OFF_ENV_VAR} is deprecated; ${NUWAX_THINKING_OFF_STYLE_ENV_VAR} and the alias carry the same map.`);
+    return style;
+}
+
+const THINKING_OFF_SPELLINGS = `${NUWAX_THINKING_OFF_STYLE_ENV_VAR} (or deprecated ${NUWAX_THINKING_OFF_ENV_VAR})`;
+
+function parseThinkingOff(name: string): Record<string, ThinkingOffMechanism> | undefined {
+    const raw = process.env[name]?.trim();
     if (raw === undefined || raw === "") return undefined;
     let parsed: unknown;
     try {
         parsed = JSON.parse(raw);
     } catch {
         throw new Error(
-            `Invalid ${NUWAX_THINKING_OFF_ENV_VAR}; expected a JSON object such as `
+            `Invalid ${name}; expected a JSON object such as `
             + `{"<model>":"chat_template_kwargs"}.`,
         );
     }
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error(
-            `Invalid ${NUWAX_THINKING_OFF_ENV_VAR}; expected a JSON object mapping model ids `
+            `Invalid ${name}; expected a JSON object mapping model ids `
             + `to "chat_template_kwargs".`,
         );
     }
     return Object.fromEntries(Object.entries(parsed).map(([model, mechanism]) => {
         if (model.trim() === "" || model !== model.trim()) {
-            throw new Error(`Invalid ${NUWAX_THINKING_OFF_ENV_VAR}: model ids must be nonempty and have no surrounding whitespace.`);
+            throw new Error(`Invalid ${name}: model ids must be nonempty and have no surrounding whitespace.`);
         }
         if (mechanism !== "chat_template_kwargs") {
             throw new Error(
-                `Invalid ${NUWAX_THINKING_OFF_ENV_VAR} for model \`${model}\`: expected "chat_template_kwargs".`,
+                `Invalid ${name} for model \`${model}\`: expected "chat_template_kwargs".`,
             );
         }
         return [model, mechanism] as const;
     }));
-}
-
-/**
- * Model IDs whose Chat off mechanism is verified, independent of the
- * deployment that serves them.
- *
- * Qwen4-35B-A3B is the motivating case: its template dropped the
- * `reasoning_effort` vocabulary, and a vLLM deployment validates the field
- * twice — the request schema accepts `none` and rejects `off`, the template
- * the reverse — so no effort word works. `chat_template_kwargs.enable_thinking
- * = false` is the template switch that does.
- *
- * Keyed by the exact model id sent on the wire; a `vendor/` prefix is read past
- * for the family match but kept in the key. Not derived for Qwen3.x, which
- * still takes `reasoning_effort: "none"`; an explicit `NUWAX_THINKING_OFF`
- * always wins, and `{}` disables this inference.
- */
-const VERIFIED_THINKING_OFF_MODELS: readonly RegExp[] = [/^qwen4-35b-a3b$/i];
-
-export function verifiedThinkingOff(
-    model: string | null | undefined,
-    wireApi: GatewayWireApi,
-    bridge?: EnvBridge,
-): Record<string, ThinkingOffMechanism> | undefined {
-    if (wireApi !== "chat" || (bridge !== undefined && bridge !== "rig") || !model) {
-        return undefined;
-    }
-    const name = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
-    if (!VERIFIED_THINKING_OFF_MODELS.some(pattern => pattern.test(name))) {
-        return undefined;
-    }
-    return {[model]: "chat_template_kwargs"};
 }
 
 /**
@@ -391,6 +385,7 @@ const CONSUMED_NUWAX_ENV_VARS: readonly string[] = [
     NUWAX_WIRE_API_ENV_VAR,
     NUWAX_API_KEY_ENV_VAR,
     NUWAX_BRIDGE_ENV_VAR,
+    NUWAX_THINKING_OFF_STYLE_ENV_VAR,
     NUWAX_THINKING_OFF_ENV_VAR,
 ];
 

@@ -15,7 +15,7 @@ import type {
     CodexAppServerClient,
     ElicitationHandler,
 } from "./CodexAppServerClient";
-import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, verifiedThinkingOff} from "./CodexEnvConfig";
+import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv} from "./CodexEnvConfig";
 import type {McpServerStartupWaitOptions, McpStartupResult} from "./mcp/McpStartupTracker";
 import open from "open";
 import type {Disposable} from "vscode-jsonrpc";
@@ -1295,13 +1295,39 @@ export class CodexAcpClient {
         return new Set(templateThinkingOffModels(config["thinking_off"]));
     }
 
-    routeCanTurnOff(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): boolean {
+    /**
+     * Plan §2.0 (2026-12-05): what an explicit "off" will do on the session's
+     * current route, decided from the provider config the engine will use.
+     * The engine owns the final word (verified routes, vendor-default
+     * fallback); this is the adapter's pre-check so an off the route is known
+     * to refuse fails at selection time, naming the knob, instead of at the
+     * first request.
+     */
+    offDecision(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): OffDecision {
         const config = this.providerConfig(provider ?? this.getModelProvider());
-        if (config === undefined) return diskThinkingOff?.has(model) ?? false;
-        if (!isRigChat(config)) return false;
-        const mechanisms = config["thinking_off"];
-        return isJsonObject(mechanisms) && Object.hasOwn(mechanisms, model)
-            && mechanisms[model] === "chat_template_kwargs";
+        const declared = (config ?? undefined) as JsonObject | undefined;
+        if (declared === undefined) {
+            return diskThinkingOff?.has(model) ? OffDecision.Mechanism : OffDecision.Unknown;
+        }
+        if (!isRigChat(declared)) return OffDecision.NotChat;
+        if (declared["reasoning_can_disable"] === false) return OffDecision.Refused;
+        const mechanisms = declared["thinking_off"];
+        if (isJsonObject(mechanisms) && Object.hasOwn(mechanisms, model) && mechanisms[model] === "chat_template_kwargs") {
+            return OffDecision.Mechanism;
+        }
+        return OffDecision.Unknown;
+    }
+
+    /** True when the session's route is the rig Chat wire, where the off
+     * decision and the off-style map apply at all. */
+    routeIsRigChat(provider: string | null): boolean {
+        const config = this.providerConfig(provider ?? this.getModelProvider());
+        return config !== undefined && isRigChat(config);
+    }
+
+    /** @deprecated use {@link offDecision}; kept for the option-list code. */
+    routeCanTurnOff(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): boolean {
+        return this.offDecision(provider, model, diskThinkingOff) === OffDecision.Mechanism;
     }
 
     /** When a custom gateway is active, prefer CODEX_MODEL env var over codex's default. */
@@ -1361,24 +1387,26 @@ export class CodexAcpClient {
      * the engine now refuses instead.
      */
     /**
-     * Fork (2026-11-10): the effort a session carries when neither the engine
-     * nor the operator named one. The operator's explicit env setting wins,
-     * then the first tier the operator declared for this gateway, and only
-     * then the no-explicit-tier sentinel — never an invented tier.
+     * The effort a session carries when the host named none.
      *
-     * The hardcoded `medium` this replaces was the `medium` incident: it became
-     * the session's effort through the collaboration-mode apply and gateways
-     * whose catalog has no `medium` (GLM-5.3 takes low/high/max) rejected every
-     * request. With the sentinel the engine omits the field on the wire and the
-     * vendor applies its own default (GLM-5.3 = max).
+     * Fork (2026-11-10) replaced a hardcoded `medium` (the `medium` incident:
+     * it became the session's effort and gateways without `medium` rejected
+     * every request) with: the operator's explicit env setting, else the
+     * no-explicit-tier sentinel.
+     *
+     * Fork (2026-12-05, plan §2.0): the middle step "first tier the gateway
+     * declared" is gone. `NUWAX_REASONING_EFFORT_LEVELS` answers *which tiers
+     * may pass the gate*, not *which one to pick* — picking its first entry
+     * made a validation list choose the session's effort, and a list written
+     * `high,max` silently ran every session at `high`. A deployment that relied
+     * on the pick sets `NUWAX_MODEL_REASONING_EFFORT` explicitly.
      */
     private fallbackEffort(): string {
         const asked = getEnvReasoningEffort();
         if (asked) {
             return asked;
         }
-        const firstDeclared = getEnvReasoningEffortLevels()?.[0];
-        return firstDeclared ?? DEFAULT_EFFORT;
+        return DEFAULT_EFFORT;
     }
 
     /**
@@ -1851,6 +1879,19 @@ type GatewayConfigSource = "authentication" | "acpProviders";
  * Everything that the gateway routing gives Codex. A setting that `providers/set` changes belongs here: an unchanged
  * configuration, compared by {@link sameProviderConfig}, does not restart the app-server.
  */
+/** The adapter's pre-check of an explicit off on one route (plan §2.0). */
+export const OffDecision = {
+    /** The provider declares a mechanism for this exact model. */
+    Mechanism: "mechanism",
+    /** The provider says the route cannot be turned off. */
+    Refused: "refused",
+    /** Not the rig Chat wire: the off decision does not apply. */
+    NotChat: "not_chat",
+    /** Neither declared: the engine decides (verified route or vendor default). */
+    Unknown: "unknown",
+} as const;
+export type OffDecision = (typeof OffDecision)[keyof typeof OffDecision];
+
 export interface GatewayConfig {
     modelProvider: string;
     /** The ACP `apiType` the client asked for, kept so `providers/list` reports it back. */
@@ -1933,9 +1974,14 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
         "X-Client-Feature-ID": "codex",
         ...params.headers,
     };
-    const thinkingOff = getEnvThinkingOff() === undefined
-        ? verifiedThinkingOff(getEnvModel(), wireApi)
-        : undefined;
+    // Plan §2.0 (2026-12-04): no inference; only an explicit declaration
+    // reaches the provider. The guards match readGatewayConfigFromEnv.
+    // The authenticate path sets no bridge, so the gateway is the default rig
+    // one; only the wire guard applies here (the env gateway checks both).
+    const thinkingOff = getEnvThinkingOff();
+    if (thinkingOff !== undefined && Object.keys(thinkingOff).length > 0 && wireApi !== "chat") {
+        throw new Error(`NUWAX_THINKING_OFF_STYLE applies to the chat wire only; this gateway uses "${wireApi}".`);
+    }
     return {
         modelProvider: CUSTOM_GATEWAY_PROVIDER_ID,
         apiType,

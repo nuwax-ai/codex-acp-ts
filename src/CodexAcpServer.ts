@@ -83,6 +83,7 @@ import type {
 } from "./app-server/v2";
 import type {RateLimitsMap} from "./RateLimitsMap";
 import {ModelId} from "./ModelId";
+import {OffDecision} from "./CodexAcpClient";
 import {DEFAULT_EFFORT, isDefaultEffort} from "./ReasoningEffortDefault";
 import {isThinkingDisabled} from "./CodexEnvConfig";
 import {normalizeSessionTitle} from "./SessionTitle";
@@ -3063,7 +3064,7 @@ export class CodexAcpServer {
         // Fork (2026-12-04): a route that declares its own off mechanism keeps
         // an explicit off intent across a model switch. Falling back to the
         // default tier here used to re-enable thinking silently.
-        const effort = (currentEffort === "none" && this.routeCanTurnOff(sessionState, model.id))
+        const effort = (currentEffort === "none" && this.routeAcceptsOff(sessionState, model.id))
             || (isDefaultEffort(currentEffort) && sessionState.clearReasoningEffort)
             ? currentEffort
             : findSupportedEffort(model.supportedReasoningEfforts, currentEffort)
@@ -3083,7 +3084,11 @@ export class CodexAcpServer {
         }
         // Fork (2026-12-04): an explicit off intent is legal on a route that
         // declares its own mechanism even though its tier list has no `none`.
-        if (value === "none" && this.routeCanTurnOff(sessionState, model)) {
+        if (value === "none" && this.offDecision(sessionState, model) !== OffDecision.NotChat) {
+            // The rig Chat wire takes an off on any route that is not known to
+            // refuse it; the engine resolves the encoding (mechanism, verified
+            // `none`, or vendor default with a notice). A refusal surfaces on
+            // the first request, naming the knob, exactly as the engine words it.
             sessionState.currentModelId = ModelId.create(model, "none").toString();
             sessionState.clearReasoningEffort = false;
             return;
@@ -3096,8 +3101,34 @@ export class CodexAcpServer {
         sessionState.clearReasoningEffort = false;
     }
 
-    private routeCanTurnOff(sessionState: SessionState, model: string): boolean {
-        return this.codexAcpClient.routeCanTurnOff(sessionState.authProvider, model, sessionState.diskThinkingOff);
+    /**
+     * Plan §2.0 (2026-12-05): the adapter's pre-check of an explicit off on the
+     * session's route. Only the rig Chat wire runs the decision; on the other
+     * wires an off is whatever it was before (the tier list decides). The
+     * engine keeps the final word — a `Mechanism` here is sent as declared, an
+     * `Unknown` may still hit a verified route or fall back with a notice, and
+     * a `Refused` is also refused by the engine.
+     */
+    private offDecision(sessionState: SessionState, model: string): OffDecision {
+        if (!this.codexAcpClient.routeIsRigChat(sessionState.authProvider)) {
+            return OffDecision.NotChat;
+        }
+        return this.codexAcpClient.offDecision(sessionState.authProvider, model, sessionState.diskThinkingOff);
+    }
+
+    /** Whether an explicit off is a legal selection on this route. */
+    private routeAcceptsOff(sessionState: SessionState, model: string): boolean {
+        const decision = this.offDecision(sessionState, model);
+        return decision !== OffDecision.Refused && decision !== OffDecision.NotChat
+            ? decision === OffDecision.Mechanism || decision === OffDecision.Unknown
+            : this.offOnOtherWiresAllowed(sessionState);
+    }
+
+    private offOnOtherWiresAllowed(sessionState: SessionState): boolean {
+        // Anthropic / Responses: unchanged rule — the model's tier list says
+        // whether `none` is a tier.
+        const model = this.findCurrentModel(sessionState.availableModels, sessionState.currentModelId);
+        return model?.supportedReasoningEfforts.some(option => option.reasoningEffort === "none") ?? false;
     }
 
     /**
@@ -3131,13 +3162,15 @@ export class CodexAcpServer {
         // the model and the operator's intent are both known, and name the knob
         // to fix — the engine's tier gate would otherwise reject the first
         // request with a tier list and no hint about NUWAX_DISABLE_THINKING.
-        if (effort === "none" && isThinkingDisabled() && !this.routeCanTurnOff(sessionState, model.id)
-            && model.supportedReasoningEfforts.length > 0
-            && !model.supportedReasoningEfforts.some(option => option.reasoningEffort === "none")) {
+        if (effort === "none" && !this.routeAcceptsOff(sessionState, model.id)) {
+            const decision = this.offDecision(sessionState, model.id);
             throw new Error(
-                `NUWAX_DISABLE_THINKING is set, but model \`${model.id}\` always thinks and cannot turn it off `
-                + `(it takes ${model.supportedReasoningEfforts.map(option => option.reasoningEffort).join(", ")}). `
-                + "Unset NUWAX_DISABLE_THINKING, or pick a model that supports disabling thinking.",
+                decision === OffDecision.Refused
+                    ? `Reasoning cannot be turned off on this route: model \`${model.id}\` has reasoning_can_disable = false. `
+                        + "Unset it, or pick a model that supports disabling thinking."
+                    : `NUWAX_DISABLE_THINKING is set, but model \`${model.id}\` always thinks and cannot turn it off `
+                        + `(it takes ${model.supportedReasoningEfforts.map(option => option.reasoningEffort).join(", ")}). `
+                        + "Unset NUWAX_DISABLE_THINKING, or pick a model that supports disabling thinking.",
             );
         }
         sessionState.currentModelId = ModelId.fromComponents(model, effort).toString();
@@ -3173,8 +3206,8 @@ export class CodexAcpServer {
         let reasoningEffort: ReasoningEffort;
         if (isDefaultEffort(requestedEffort)) {
             reasoningEffort = DEFAULT_EFFORT;
-        } else if (requestedEffort === "none" && this.routeCanTurnOff(sessionState, model.id)) {
-            // Fork (2026-12-04): the route's own mechanism expresses "off".
+        } else if (requestedEffort === "none" && this.offDecision(sessionState, model.id) !== OffDecision.NotChat) {
+            // The rig Chat wire: the engine resolves the encoding.
             reasoningEffort = "none";
         } else {
             const matchedEffort = findSupportedEffort(model.supportedReasoningEfforts, requestedEffort);
@@ -3515,7 +3548,12 @@ export class CodexAcpServer {
             configOptions.push(createModelConfigOption(sessionState.availableModels, currentModelId.model, recommendedModelId));
         }
         const supportedEfforts = sessionState.supportedReasoningEfforts;
-        const templateOff = this.routeCanTurnOff(sessionState, currentModelId.model);
+        // Offer Off in the list only where the route *declares* how to turn it
+        // off; an unknown route may fall back with a notice, and offering the
+        // choice there would change the option list on every rig Chat session
+        // (and with it the frames a restart replays). The engine still
+        // accepts an Off selected by other means.
+        const templateOff = this.offDecision(sessionState, currentModelId.model) === OffDecision.Mechanism;
         const effortOptions = templateOff && !supportedEfforts.some(option => option.reasoningEffort === "none")
             ? [...supportedEfforts, {reasoningEffort: "none" as const, description: "Turn thinking off"}]
             : supportedEfforts;
