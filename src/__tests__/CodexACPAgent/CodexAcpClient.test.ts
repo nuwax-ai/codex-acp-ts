@@ -4903,6 +4903,30 @@ describe("mergeGatewayConfig thinking fields (plan 2026-12-06)", () => {
         expect(provider?.["thinking_effort_style"]).toBe("adaptive");
         expect(provider?.["reasoning_effort_levels"]).toEqual(["low", "high"]);
     });
+    it("authenticate to another address inherits neither the environment's provider fields nor its intent", () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://old.example.com");
+        vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"force_off":true,"thinking_effort_style":"adaptive"}');
+        try {
+            const fixture = createCodexMockTestFixture();
+            const client = fixture.getCodexAcpClient();
+            // The constructor adopted the env gateway (old deployment).
+            expect(client.deploymentIntent()).toEqual({default_effort: "none", force_off: true});
+            const apply = (p: unknown) => (client as unknown as {applyGatewayConfig: (p: unknown, s: string) => void}).applyGatewayConfig(p, "authentication");
+            // Same address: the env deployment's fields and intent carry over.
+            apply({baseUrl: "https://old.example.com", apiType: "anthropic", headers: {}});
+            expect(client.deploymentIntent()).toEqual({default_effort: "none", force_off: true});
+            expect((client.getModelProviderOverrides("custom-gateway") as {model_providers?: Record<string, Record<string, unknown>>})?.model_providers?.["custom-gateway"]?.["thinking_effort_style"]).toBe("adaptive");
+            // Another address: another deployment — nothing inherited.
+            apply({baseUrl: "https://new.example.com", apiType: "anthropic", headers: {}});
+            expect(client.deploymentIntent()).toBeUndefined();
+            const provider = (client.getModelProviderOverrides("custom-gateway") as {model_providers?: Record<string, Record<string, unknown>>})?.model_providers?.["custom-gateway"];
+            expect(provider).not.toHaveProperty("thinking_effort_style");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("drops the old deployment's thinking fields when the same provider id moves to another address", async () => {
         const client = clientWithDiskProvider({thinking_effort_style: "adaptive"}, "anthropic", "https://old.example.com");
         await client.initialize({});

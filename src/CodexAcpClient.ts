@@ -370,12 +370,19 @@ export class CodexAcpClient {
         const gatewaySettings = authRequest._meta["gateway"];
         if (!gatewaySettings) throw RequestError.invalidRequest();
 
+        // The environment's intent describes the environment's deployment.
+        // Authentication to the same address keeps it; authentication to
+        // another address is another deployment and inherits nothing.
+        const envGateway = this.gatewayConfig;
+        const sameDeployment = envGateway != null
+            && envGateway.config.base_url === gatewaySettings.baseUrl
+            && envGateway.apiType === GatewayAuthMethod._meta.gateway.protocol;
         this.applyGatewayConfig({
             baseUrl: gatewaySettings.baseUrl,
             apiType: GatewayAuthMethod._meta.gateway.protocol,
             headers: gatewaySettings.headers,
             providerName: gatewaySettings.providerName,
-            intent: this.gatewayConfig?.intent,
+            ...(sameDeployment ? {intent: envGateway.intent} : {}),
         }, "authentication");
 
         return true;
@@ -2054,12 +2061,20 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
     // The authenticate path sets no bridge, so the gateway is the default rig
     // one; only the wire guard applies here (the env gateway checks both).
     // The deployment's thinking fields: passed in (env gateway, `_meta`), else
-    // the env object merged with the legacy variables. Checked against the
-    // wire here so a mismatch fails the call, not the first request.
-    const thinking = params.thinking ?? mergeThinkingSources(getEnvThinkingConfig(), {
-        effortLevels: getEnvReasoningEffortLevels(),
-        thinkingOff: getEnvThinkingOff(),
-    }).provider;
+    // the environment's object — but only when this gateway IS the
+    // environment's deployment. The environment describes one base URL; a
+    // gateway to another address is another deployment and inherits nothing
+    // (2026-12-06, plan §1: "旧部署的默认值不带过去").
+    const envGateway = readGatewayConfigFromEnv();
+    const envDescribesThisGateway = envGateway != null
+        && envGateway.config.base_url === params.baseUrl
+        && envGateway.apiType === apiType;
+    const thinking = params.thinking ?? (envDescribesThisGateway
+        ? mergeThinkingSources(getEnvThinkingConfig(), {
+            effortLevels: getEnvReasoningEffortLevels(),
+            thinkingOff: getEnvThinkingOff(),
+        }).provider
+        : {});
     checkThinkingFieldsAgainstWire(thinking, wireApi, undefined, NUWAX_THINKING_CONFIG_ENV_VAR);
     return {
         modelProvider: CUSTOM_GATEWAY_PROVIDER_ID,
@@ -2071,7 +2086,11 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
             wire_api: wireApi,
             ...thinking,
         },
-        ...(params.intent ? {intent: params.intent} : {}),
+        ...(params.intent
+            ? {intent: params.intent}
+            : envDescribesThisGateway && envGateway?.intent && Object.keys(envGateway.intent).length > 0
+                ? {intent: envGateway.intent}
+                : {}),
         listedModels: null,
     };
 }
