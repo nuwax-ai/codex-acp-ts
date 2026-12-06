@@ -1,0 +1,54 @@
+[
+ {
+  "note": "vendor_default = the deployment states no default; an explicit legacy effort stands (both sides)",
+  "json": "{\"default_effort\":\"vendor_default\"}",
+  "legacy": {
+   "effort": "high"
+  },
+  "intent": {
+   "default_effort": "high"
+  }
+ },
+ {
+  "note": "a different named default conflicts; both sources named",
+  "json": "{\"default_effort\":\"low\"}",
+  "legacy": {
+   "effort": "high"
+  },
+  "conflict": true
+ },
+ {
+  "note": "equal after parsing is one setting",
+  "json": "{\"default_effort\":\"high\"}",
+  "legacy": {
+   "effort": "high"
+  },
+  "intent": {
+   "default_effort": "high"
+  }
+ },
+ {
+  "note": "legacy alone flows through",
+  "json": "{}",
+  "legacy": {
+   "effort": "low"
+  },
+  "intent": {
+   "default_effort": "low"
+  }
+ },
+ {
+  "note": "provider fields ride along with the intent",
+  "json": "{\"default_effort\":\"high\",\"reasoning_effort_levels\":[\"low\",\"high\"]}",
+  "legacy": {},
+  "intent": {
+   "default_effort": "high"
+  },
+  "provider": {
+   "reasoning_effort_levels": [
+    "low",
+    "high"
+   ]
+  }
+ }
+]

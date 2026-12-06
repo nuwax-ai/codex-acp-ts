@@ -48,7 +48,6 @@ describe("NUWAX_THINKING_CONFIG (plan 2026-12-06)", () => {
         ['{"reasoning_effort_levels":[]}', ".reasoning_effort_levels", "at least one tier"],
         ['{"reasoning_effort_levels":["low","none"]}', ".reasoning_effort_levels[1]", "not an effort tier"],
         ['{"reasoning_effort_levels":[" low"]}', ".reasoning_effort_levels[0]", "surrounding whitespace"],
-        ['{"thinking_off":{}}', ".thinking_off", "at least one model"],
         ['{"thinking_off":{" m":"none"}}', '.thinking_off[" m"]', "surrounding whitespace"],
         ['{"thinking_off":{"m":"off"}}', '.thinking_off["m"]', "expected `chat_template_kwargs` or `none`"],
         ['{"thinking_effort_style":"budget"}', ".thinking_effort_style", "expected `adaptive` or `output_config`"],
@@ -128,5 +127,65 @@ describe("NUWAX_THINKING_CONFIG (plan 2026-12-06)", () => {
         expect(legacy.intent).toEqual({default_effort: "high", force_off: false});
         const disabled = mergeThinkingSources(undefined, {disableThinking: true});
         expect(disabled.intent).toEqual({default_effort: "none", force_off: true});
+    });
+});
+
+// (2026-12-06 review) parity with the engine's merge_effort_intent: both sides
+// resolve the same mixed inputs to the same intent.
+describe("NUWAX_THINKING_CONFIG × legacy merge parity with the engine", () => {
+    it.each([
+        // [json, legacy, expected intent]
+        ['{"default_effort":"vendor_default"}', {effort: "high"}, {default_effort: "high"}],
+        ['{"default_effort":"low"}', {effort: "high"}, "conflict"],
+        ['{"default_effort":"high"}', {effort: "high"}, {default_effort: "high"}],
+        ['{"force_off":false}', {disableThinking: true}, {force_off: false}],
+        ['{"force_off":true}', {disableThinking: false}, {force_off: true, default_effort: "none"}],
+        ['{}', {disableThinking: true}, {default_effort: "none", force_off: true}],
+        ['{}', {effort: "low", disableThinking: false}, {default_effort: "low", force_off: false}],
+        ['{"force_off":true}', {effort: "high"}, "conflict"],
+    ])("%s + %j → %j", (json, legacy, expected) => {
+        const config = parseThinkingConfig(json);
+        if (expected === "conflict") {
+            expect(() => mergeThinkingSources(config, legacy)).toThrow(/conflicts with/);
+            return;
+        }
+        expect(mergeThinkingSources(config, legacy).intent).toEqual(expected);
+    });
+});
+
+// The same cases the engine's `thinking_merge_cases` test loads (`codex-rs/utils/cli/tests/
+// thinking_merge_cases.json`). Both copies must stay identical.
+import casesJson from "./fixtures/thinking-merge-cases.json";
+type Case = {
+    note?: string; json: string;
+    legacy: {effort?: string; disableThinking?: boolean; effortLevels?: string[]; thinkingOff?: Record<string, "chat_template_kwargs" | "none">};
+    intent?: {default_effort?: string; force_off?: boolean};
+    provider?: Record<string, unknown>; conflict?: boolean;
+};
+const cases = casesJson as Case[];
+describe("NUWAX_THINKING_CONFIG merge: shared fixture (engine parity)", () => {
+    it.each(cases.map((row) => [row.note ?? row.json, row] as const))("%s", (_note, row) => {
+        const legacy = {
+            effort: row.legacy.effort, disableThinking: row.legacy.disableThinking,
+            effortLevels: row.legacy.effortLevels, thinkingOff: row.legacy.thinkingOff,
+        };
+        if (row.conflict) {
+            expect(() => mergeThinkingSources(parseThinkingConfig(row.json), legacy)).toThrow(/conflicts with|disagree/);
+            return;
+        }
+        const merged = mergeThinkingSources(parseThinkingConfig(row.json), legacy);
+        expect(merged.intent).toEqual(row.intent);
+        if (row.provider) expect(merged.provider).toEqual(row.provider);
+    });
+});
+
+describe("NUWAX_THINKING_CONFIG: an empty thinking_off map is a deliberate clear (engine parity)", () => {
+    it("accepts {} and does not treat it as a mechanism", () => {
+        expect(parseThinkingConfig('{"thinking_off":{}}').thinking_off).toEqual({});
+        expect(() => parseThinkingConfig('{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"thinking_off":{}}')).not.toThrow();
+    });
+    it("carries the empty map into the provider fields so the gateway clears the lower layer", () => {
+        const merged = mergeThinkingSources(parseThinkingConfig('{"thinking_off":{}}'), {});
+        expect(merged.provider.thinking_off).toEqual({});
     });
 });

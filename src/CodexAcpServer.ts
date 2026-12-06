@@ -85,7 +85,6 @@ import type {RateLimitsMap} from "./RateLimitsMap";
 import {ModelId} from "./ModelId";
 import {OffDecision} from "./CodexAcpClient";
 import {DEFAULT_EFFORT, isDefaultEffort} from "./ReasoningEffortDefault";
-import {isThinkingDisabled} from "./CodexEnvConfig";
 import {normalizeSessionTitle} from "./SessionTitle";
 import {AgentMode, MODE_CONFIG_ID} from "./AgentMode";
 import {
@@ -3072,17 +3071,37 @@ export class CodexAcpServer {
         this.applyModelAndEffort(sessionState, model, effort);
     }
 
-    private applyReasoningEffortChange(sessionState: SessionState, value: string): void {
-        const {model} = ModelId.fromString(sessionState.currentModelId);
-        // Fork (2026-12-06): `force_off` pins the session's intent to off; a
-        // host's explicit tier is refused by name rather than silently applied
-        // on this turn and undone on the next.
+    /**
+     * Fork (2026-12-06): the effort a turn actually runs with, resolved from the
+     * session's choice under the *current* deployment's intent. The one place
+     * the pin is applied, so every entry (config option, legacy `session/set_model`,
+     * `turn/start`) cannot disagree: `force_off` wins over any session state.
+     */
+    private effectiveTurnEffort(sessionState: SessionState): ModelId {
+        const current = ModelId.fromString(sessionState.currentModelId);
+        if (this.codexAcpClient.deploymentIntent()?.force_off
+            && current.effort !== "none"
+            && this.routeAcceptsOff(sessionState, current.model)) {
+            return ModelId.create(current.model, "none");
+        }
+        return current;
+    }
+
+    private assertEffortChangeAllowed(sessionState: SessionState, value: string): void {
+        // `force_off` pins the session's intent to off; a host's explicit tier is
+        // refused by name rather than silently applied on this turn and undone
+        // on the next.
         if (this.codexAcpClient.deploymentIntent()?.force_off && value !== "none") {
             throw new Error(
                 "This deployment pins thinking off (NUWAX_THINKING_CONFIG.force_off = true); "
                 + "the reasoning effort cannot be changed.",
             );
         }
+    }
+
+    private applyReasoningEffortChange(sessionState: SessionState, value: string): void {
+        const {model} = ModelId.fromString(sessionState.currentModelId);
+        this.assertEffortChangeAllowed(sessionState, value);
         // Fork (2026-11-10): selecting "vendor default" clears the explicit
         // tier. The engine then omits the field and the gateway applies its own
         // default — the state a fresh session starts in.
@@ -3130,13 +3149,16 @@ export class CodexAcpServer {
         const decision = this.offDecision(sessionState, model);
         return decision !== OffDecision.Refused && decision !== OffDecision.NotChat
             ? decision === OffDecision.Mechanism || decision === OffDecision.Unknown
-            : this.offOnOtherWiresAllowed(sessionState);
+            : this.offOnOtherWiresAllowed(sessionState, model);
     }
 
-    private offOnOtherWiresAllowed(sessionState: SessionState): boolean {
-        // Anthropic / Responses: unchanged rule — the model's tier list says
-        // whether `none` is a tier.
-        const model = this.findCurrentModel(sessionState.availableModels, sessionState.currentModelId);
+    private offOnOtherWiresAllowed(sessionState: SessionState, targetModelId?: string): boolean {
+        // Anthropic / Responses: unchanged rule — the *target* model's tier list
+        // says whether `none` is a tier (the current model's, when asked about
+        // the session as it stands). Reading the current model's list for a
+        // model switch kept the off intent onto a target that cannot take it.
+        const modelId = ModelId.fromString(targetModelId ?? sessionState.currentModelId).model;
+        const model = sessionState.availableModels.find(m => m.id === modelId);
         return model?.supportedReasoningEfforts.some(option => option.reasoningEffort === "none") ?? false;
     }
 
@@ -3166,6 +3188,14 @@ export class CodexAcpServer {
     }
 
     private applyModelAndEffort(sessionState: SessionState, model: Model, effort: ReasoningEffort): void {
+        // Fork (2026-12-06): the deployment's pin is the last word on what the
+        // session stores — but only where the model can actually be turned
+        // off. On a model that cannot, the caller already fell back to the
+        // model's default tier (the pre-existing behaviour), and the refusal
+        // below speaks when the pin came from the operator's disable switch.
+        if (this.codexAcpClient.deploymentIntent()?.force_off && this.routeAcceptsOff(sessionState, model.id)) {
+            effort = "none";
+        }
         // Fork (2026-11-10): turning thinking off on a model that cannot is a
         // configuration error, not a request-time surprise. Fail here, where
         // the model and the operator's intent are both known, and name the knob
@@ -3184,14 +3214,19 @@ export class CodexAcpServer {
                         + "Unset it, or pick a model that supports disabling thinking.",
                 );
             }
+            // The deployment's pin — `force_off`, or the legacy
+            // NUWAX_DISABLE_THINKING merged into the environment's intent — is
+            // the one source; the raw variable is not read here any more.
             if (decision === OffDecision.NotChat
-                && isThinkingDisabled()
+                && this.codexAcpClient.deploymentIntent()?.force_off === true
                 && model.supportedReasoningEfforts.length > 0
                 && !model.supportedReasoningEfforts.some(option => option.reasoningEffort === "none")) {
                 throw new Error(
-                    `NUWAX_DISABLE_THINKING is set, but model \`${model.id}\` always thinks and cannot turn it off `
+                    "Thinking is pinned off for this deployment "
+                        + "(NUWAX_THINKING_CONFIG.force_off or NUWAX_DISABLE_THINKING), "
+                        + `but model \`${model.id}\` always thinks and cannot turn it off `
                         + `(it takes ${model.supportedReasoningEfforts.map(option => option.reasoningEffort).join(", ")}). `
-                        + "Unset NUWAX_DISABLE_THINKING, or pick a model that supports disabling thinking.",
+                        + "Unset it, or pick a model that supports disabling thinking.",
                 );
             }
         }
@@ -3225,6 +3260,9 @@ export class CodexAcpServer {
         // reached gateways that always think (GLM-5.3) as an explicit "turn
         // thinking off" and was rejected. The sentinel keeps the session in the
         // omit-on-the-wire state instead.
+        // Fork (2026-12-06): the deployment's pin applies here too — a legacy
+        // entry must not be the way around it.
+        this.assertEffortChangeAllowed(sessionState, requestedEffort);
         let reasoningEffort: ReasoningEffort;
         if (isDefaultEffort(requestedEffort)) {
             reasoningEffort = DEFAULT_EFFORT;
@@ -5475,7 +5513,7 @@ export class CodexAcpServer {
                 return cancelledPromptResponse();
             }
 
-            const modelId = ModelId.fromString(sessionState.currentModelId);
+            const modelId = this.effectiveTurnEffort(sessionState);
             const modelLacksReasoning = sessionState.supportedReasoningEfforts.length > 0
                 && sessionState.supportedReasoningEfforts.every(e => e.reasoningEffort === "none");
 

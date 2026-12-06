@@ -1,5 +1,6 @@
 import {afterEach, describe, expect, it} from "vitest";
 import {CODEX_API_KEY_ENV_VAR} from "../CodexAuthMethod";
+import {getEnvThinkingConfig} from "../thinkingConfig";
 import {
     childProcessEnv,
     CODEX_API_PROTOCOL_ENV_VAR,
@@ -603,4 +604,31 @@ describe("thinking config regressions (plan 2026-12-06)", () => {
         });
     });
 
+});
+
+// ---- codex review 2026-12-06: no environment gateway --------------------------------
+describe("NUWAX_THINKING_CONFIG without an environment gateway (codex review 2026-12-06)", () => {
+    it("a malformed object still fails at startup", () => {
+        withEnv({"NUWAX_THINKING_CONFIG": '{"thinking_off":{"m":"off"}}'}, () => {
+            expect(() => readGatewayConfigFromEnv()).toThrow(/Invalid NUWAX_THINKING_CONFIG\.thinking_off\["m"\]/);
+        });
+    });
+
+    it("provider fields are refused by name, pointing at the disk provider", () => {
+        withEnv({"NUWAX_THINKING_CONFIG": '{"reasoning_effort_levels":["low"]}'}, () => {
+            expect(() => readGatewayConfigFromEnv()).toThrow(/NUWAX_THINKING_CONFIG names provider fields \(reasoning_effort_levels\) but no environment gateway/);
+        });
+    });
+
+    it("an intent-only object is consumed (not dropped) and needs no gateway", () => {
+        withEnv({"NUWAX_THINKING_CONFIG": '{"default_effort":"none"}'}, () => {
+            const gateway = readGatewayConfigFromEnv();
+            // The env gateway is absent; the intent rides the session through the client.
+            expect(gateway).toBeNull();
+            expect(getEnvThinkingConfig()).toEqual({default_effort: "none"});
+            const child = childProcessEnv();
+            expect(Object.keys(child).filter(key => key.includes("THINKING"))).toEqual([]);
+            expect(child).not.toHaveProperty("NUWAX_THINKING_CONFIG");
+        });
+    });
 });

@@ -15,7 +15,7 @@ import type {
     CodexAppServerClient,
     ElicitationHandler,
 } from "./CodexAppServerClient";
-import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, isThinkingOffMechanism,
+import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, takeNoGatewayThinkingIntent, isThinkingOffMechanism,
 } from "./CodexEnvConfig";
 import {
     checkThinkingFieldsAgainstWire,
@@ -24,6 +24,7 @@ import {
     parseThinkingConfig,
     providerFieldsOf,
     type ThinkingEffortStyle,
+    type ThinkingConfig,
     type ThinkingProviderFields,
     NUWAX_THINKING_CONFIG_ENV_VAR,
 } from "./thinkingConfig";
@@ -193,6 +194,8 @@ export class CodexAcpClient {
      * routing). `authStatus` reports only the agent-owned one.
      */
     private gatewayConfigSource: GatewayConfigSource | null;
+    /** The environment's thinking intent when no gateway is active (see `deploymentIntent`). */
+    private noGatewayThinkingIntent: {default_effort?: string; force_off?: boolean} | undefined;
     private authenticationTail = Promise.resolve();
     private pendingAccountUpdated: Promise<AccountUpdatedNotification> | null = null;
     private readonly sessionNotificationQueues = new Map<string, Promise<void>>();
@@ -374,16 +377,15 @@ export class CodexAcpClient {
         // The environment's intent describes the environment's deployment.
         // Authentication to the same address keeps it; authentication to
         // another address is another deployment and inherits nothing.
-        const envGateway = this.gatewayConfig;
-        const sameDeployment = envGateway != null
-            && envGateway.config.base_url === gatewaySettings.baseUrl
-            && envGateway.apiType === GatewayAuthMethod._meta.gateway.protocol;
+        // The environment's thinking fields and intent are applied by
+        // buildGatewayConfig only when the gateway IS the environment's
+        // deployment (same base URL + wire + bridge); another address or wire
+        // is another deployment and inherits nothing.
         this.applyGatewayConfig({
             baseUrl: gatewaySettings.baseUrl,
             apiType: GatewayAuthMethod._meta.gateway.protocol,
             headers: gatewaySettings.headers,
             providerName: gatewaySettings.providerName,
-            ...(sameDeployment ? {intent: envGateway.intent} : {}),
         }, "authentication");
 
         return true;
@@ -503,13 +505,14 @@ export class CodexAcpClient {
                 `Unknown providerId "${request.providerId}"; only "${OPENAI_PROVIDER_ID}" is configurable`,
             );
         }
+        const thinking = readGatewayThinking(request._meta);
         const gatewayConfig = buildGatewayConfig({
             apiType: request.apiType,
             baseUrl: request.baseUrl,
             headers: request.headers,
             wireApi: readGatewayWireApi(request._meta),
-            thinking: readGatewayThinking(request._meta),
-            intent: readGatewayIntent(request._meta),
+            thinking: thinking.thinking,
+            intent: thinking.intent,
         });
         if (!URL.canParse(request.baseUrl) || !["http:", "https:"].includes(new URL(request.baseUrl).protocol)) {
             throw RequestError.invalidParams({baseUrl: request.baseUrl}, "baseUrl must be an http(s) URL");
@@ -1434,27 +1437,43 @@ export class CodexAcpClient {
             return asked;
         }
         if (asked === "vendor_default") return DEFAULT_EFFORT;
-        const legacy = getEnvReasoningEffort();
-        if (legacy) {
-            return legacy;
-        }
+        // (2026-12-06 review) the legacy variables describe the ENVIRONMENT's
+        // deployment and are merged into the environment's intent by
+        // readGatewayConfigFromEnv. Once another deployment's gateway is
+        // active they say nothing about it; with no gateway the merged intent
+        // above already carries them. Either way, no second read here.
         return DEFAULT_EFFORT;
     }
 
-    /** The current deployment's thinking intent, as the active gateway carries it. */
+    /**
+     * The current deployment's thinking intent. With a gateway, as the gateway
+     * carries it (the environment's own deployment or a `providers/set` that
+     * brought one). Without a gateway — a provider selected in config.toml —
+     * the environment's intent still applies: it rides the session and needs
+     * no provider to carry it.
+     */
     deploymentIntent(): {default_effort?: string; force_off?: boolean} | undefined {
-        return this.gatewayConfig?.intent;
+        if (this.gatewayConfig !== null) {
+            return this.gatewayConfig.intent;
+        }
+        // No gateway: the environment's intent (JSON + legacy variables, merged
+        // by readGatewayConfigFromEnv) describes the disk-selected provider's
+        // deployment and rides the session.
+        const intent = this.noGatewayThinkingIntent ??= (readGatewayConfigFromEnv(), takeNoGatewayThinkingIntent());
+        return intent && Object.keys(intent).length > 0 ? intent : undefined;
     }
+
 
     /**
      * Resolves a ModelId using the provided ID and reasoning effort.
      * Falls back to model defaults if parameters are missing or unsupported.
      */
     createModelId(availableModels: Model[], modelId: string | null, reasoningEffort: ReasoningEffort | null): ModelId {
-        // The deployment's `force_off` (or the legacy CODEX_DISABLE_THINKING
-        // when no env gateway is active) pins the effort to "none".
-        const effectiveEffort: ReasoningEffort | null =
-            (this.deploymentIntent()?.force_off ?? isThinkingDisabled()) ? "none" : reasoningEffort;
+        // The deployment's `force_off` pins the effort to "none". The legacy
+        // CODEX_DISABLE_THINKING speaks only when the environment describes the
+        // active gateway (or there is none).
+        const pinned = this.deploymentIntent()?.force_off === true;
+        const effectiveEffort: ReasoningEffort | null = pinned ? "none" : reasoningEffort;
 
         const selectedModel = availableModels.find(m => m.id === modelId);
         if (selectedModel) {
@@ -1817,11 +1836,25 @@ export class CodexAcpClient {
     /** The configured gateway model, appended when the engine's list lacks it. */
     private withConfiguredGatewayModel(models: Model[]): Model[] {
         const configured = this.effectiveModel(null);
-        if (configured === null || models.some(model => model.id === configured)) {
-            return models;
+        const declared = this.gatewayConfig?.config.reasoning_effort_levels;
+        // (2026-12-06 review) the declared list narrows a catalog list the
+        // engine already returned for this model — the bridge refuses a tier
+        // the deployment did not name, so the host must not offer it. Same rule
+        // as the engine's `effective_tiers`; the engine applies it server-side
+        // too, this keeps older engines honest.
+        const narrowed = declared === undefined
+            ? models
+            : models.map(model => {
+                if (model.id !== configured || model.supportedReasoningEfforts.length === 0) {
+                    return model;
+                }
+                const kept = model.supportedReasoningEfforts.filter(option => declared.includes(option.reasoningEffort));
+                return kept.length === model.supportedReasoningEfforts.length ? model : {...model, supportedReasoningEfforts: kept};
+            });
+        if (configured === null || narrowed.some(model => model.id === configured)) {
+            return narrowed;
         }
-        const tiers = this.gatewayConfig?.config.reasoning_effort_levels ?? [];
-        return [...models, gatewayModelEntry(configured, tiers)];
+        return [...narrowed, gatewayModelEntry(configured, declared ?? [])];
     }
 
     private async getGatewayListedModels(): Promise<GatewayModelIds | null> {
@@ -2034,41 +2067,43 @@ function gatewayModelEntry(modelId: string, tiers: ReadonlyArray<string>): Model
     } as Model;
 }
 
-/** `_meta.thinking` / `_meta.thinking_config` on `providers/set`: the same
- * object as `NUWAX_THINKING_CONFIG`, validated the same way (fork 2026-12-06). */
-function readGatewayThinking(meta: acp.SetProviderRequest["_meta"]): Partial<ThinkingProviderFields> | undefined {
+/**
+ * `_meta.thinking` / `_meta.thinking_config` on `providers/set`: the same object
+ * as `NUWAX_THINKING_CONFIG` (or its JSON text), parsed once and validated the
+ * same way. Returns the provider fields and the intent together — both input
+ * spellings yield both halves — and leaves the caller's `_meta` untouched.
+ * (2026-12-06 review: the two spellings used to differ, and the intent was
+ * smuggled back through a hidden key the host could also set.)
+ */
+function readGatewayThinking(meta: acp.SetProviderRequest["_meta"]): {
+    thinking: Partial<ThinkingProviderFields> | undefined;
+    intent: {default_effort?: string; force_off?: boolean} | undefined;
+} {
     const raw = meta?.["thinking"] ?? meta?.["thinking_config"];
-    if (raw === undefined || raw === null) return undefined;
+    if (raw === undefined || raw === null) {
+        return {thinking: undefined, intent: undefined};
+    }
+    let config: ThinkingConfig;
     if (typeof raw === "string") {
-        return providerFieldsOf(parseThinkingConfig(raw));
+        config = parseThinkingConfig(raw);
+    } else {
+        if (!isJsonObject(raw)) {
+            throw RequestError.invalidParams(
+                {thinking: raw},
+                "thinking must be the NUWAX_THINKING_CONFIG object or its JSON text",
+            );
+        }
+        config = parseThinkingConfig(JSON.stringify(raw));
     }
-    if (!isJsonObject(raw)) {
-        throw RequestError.invalidParams({thinking: raw}, "thinking must be the NUWAX_THINKING_CONFIG object or its JSON text");
-    }
-    const config = parseThinkingConfig(JSON.stringify(raw));
-    const fields = providerFieldsOf(config);
-    if (config.default_effort !== undefined || config.force_off !== undefined) {
-        // The object carries intent too; keep it on the gateway so the session
-        // can apply it. (`readGatewayIntent` reads the same key.)
-        (meta as Record<string, unknown>)["__thinking_intent"] = {
-            ...(config.default_effort !== undefined ? {default_effort: config.default_effort} : {}),
-            ...(config.force_off !== undefined ? {force_off: config.force_off} : {}),
-        };
-    }
-    return fields;
-}
-
-function readGatewayIntent(meta: acp.SetProviderRequest["_meta"]): {default_effort?: string; force_off?: boolean} | undefined {
-    const hidden = (meta as Record<string, unknown> | undefined)?.["__thinking_intent"];
-    if (isJsonObject(hidden)) {
-        return hidden as {default_effort?: string; force_off?: boolean};
-    }
-    const raw = meta?.["intent"];
-    if (!isJsonObject(raw)) return undefined;
-    const out: {default_effort?: string; force_off?: boolean} = {};
-    if (typeof raw["default_effort"] === "string") out.default_effort = raw["default_effort"];
-    if (typeof raw["force_off"] === "boolean") out.force_off = raw["force_off"];
-    return out;
+    const thinking = providerFieldsOf(config);
+    const intent = {
+        ...(config.default_effort !== undefined ? {default_effort: config.default_effort} : {}),
+        ...(config.force_off !== undefined ? {force_off: config.force_off} : {}),
+    };
+    return {
+        thinking: Object.keys(thinking).length === 0 ? undefined : thinking,
+        intent: Object.keys(intent).length === 0 ? undefined : intent,
+    };
 }
 
 /** The custom gateway routing for `params`, not yet listed. Throws `invalid_params` like {@link CodexAcpClient.setProvider}. */
@@ -2119,9 +2154,15 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
     // gateway to another address is another deployment and inherits nothing
     // (2026-12-06, plan §1: "旧部署的默认值不带过去").
     const envGateway = readGatewayConfigFromEnv();
-    const envDescribesThisGateway = envGateway != null
-        && envGateway.config.base_url === params.baseUrl
-        && envGateway.apiType === apiType;
+    // (2026-12-06 review) "the environment describes this deployment" is the
+    // same base URL AND wire AND bridge: the same address on another wire is
+    // another deployment for the thinking fields (`thinking_off` is Chat-only;
+    // inherited onto Responses it would fail its own wire check).
+    const envDescribesThisGateway = envDescribes(envGateway, {
+        baseUrl: params.baseUrl,
+        wireApi,
+        bridge: undefined,
+    });
     const thinking = params.thinking ?? (envDescribesThisGateway
         ? mergeThinkingSources(getEnvThinkingConfig(), {
             effortLevels: getEnvReasoningEffortLevels(),
@@ -2284,6 +2325,32 @@ function gatewayApiTypeFromConfig(gatewayConfig: GatewayConfig): acp.LlmProtocol
     return gatewayConfig.config.wire_api === "anthropic" ? "anthropic" : "openai";
 }
 
+/** Whether two provider definitions describe the same deployment: same base
+ * URL, same wire, and (when both name one) same bridge. The thinking fields
+ * and the intent are properties of this identity, nothing looser. */
+function sameDeployment(a: JsonObject, b: JsonObject): boolean {
+    if (a["base_url"] !== b["base_url"] || a["wire_api"] !== b["wire_api"]) {
+        return false;
+    }
+    const bridgeA = a["experimental_bridge"];
+    const bridgeB = b["experimental_bridge"];
+    return !(bridgeA !== undefined && bridgeB !== undefined && bridgeA !== bridgeB);
+}
+
+/** Whether the environment gateway describes the deployment a request names. */
+function envDescribes(
+    envGateway: GatewayConfig | null,
+    target: {baseUrl: string; wireApi: WireApi; bridge: string | undefined},
+): boolean {
+    if (envGateway === null || envGateway.config.base_url !== target.baseUrl) {
+        return false;
+    }
+    if (envGateway.config.wire_api !== target.wireApi) {
+        return false;
+    }
+    return (envGateway.config.experimental_bridge ?? "rig") === (target.bridge ?? "rig");
+}
+
 const THINKING_PROVIDER_FIELDS = [
     "reasoning_effort_levels", "reasoning_can_disable", "thinking_off", "thinking_effort_style",
 ] as const;
@@ -2311,9 +2378,8 @@ function mergeGatewayConfig(config: JsonObject, gatewayConfig: GatewayConfig | n
     const existing = providers[gatewayConfig.modelProvider];
     const merged: JsonObject = {...gatewayConfig.config};
     if (isJsonObject(existing)) {
-        const sameDeployment = existing["base_url"] === gatewayConfig.config.base_url
-            && existing["wire_api"] === gatewayConfig.config.wire_api;
-        if (sameDeployment) {
+        const isSameDeployment = sameDeployment(existing, gatewayConfig.config);
+        if (isSameDeployment) {
             for (const field of THINKING_PROVIDER_FIELDS) {
                 if (merged[field] === undefined && existing[field] !== undefined) {
                     merged[field] = existing[field];

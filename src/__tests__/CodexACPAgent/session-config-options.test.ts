@@ -690,3 +690,45 @@ describe("force_off pins the session (plan 2026-12-06)", () => {
         }
     });
 });
+
+// ---- codex review 2026-12-06: force_off must hold at every entry -----------------------
+
+describe("force_off holds at every entry (codex review 2026-12-06)", () => {
+    const forceOffEnv = {
+        "NUWAX_BASE_URL": "https://gw.example/v1",
+        "NUWAX_WIRE_API": "chat",
+        "NUWAX_THINKING_CONFIG": '{"force_off":true,"reasoning_effort_levels":["low","high"]}',
+    };
+
+    it("the legacy session/set_model entry cannot turn thinking back on", async () => {
+        Object.entries(forceOffEnv).forEach(([k, v]) => vi.stubEnv(k, v));
+        try {
+            const m = createTestModel({id: "m", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+            const {codexAcpAgent, codexAcpClient} = await createSession("m[none]", [m]);
+            vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([m]);
+            await expect(codexAcpAgent.unstable_setSessionModel({sessionId: "session-id", modelId: "m[high]"}))
+                .rejects.toThrow(/force_off = true/);
+            expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("m[none]");
+            // The config-option entry refuses too.
+            await expect(codexAcpAgent.setSessionConfigOption({
+                sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "high",
+            })).rejects.toThrow(/force_off = true/);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("the turn's effort resolves to off even if the stored state was changed by another path", async () => {
+        Object.entries(forceOffEnv).forEach(([k, v]) => vi.stubEnv(k, v));
+        try {
+            const m = createTestModel({id: "m", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+            const {codexAcpAgent} = await createSession("m[none]", [m]);
+            // Simulate a stale/foreign write to the session state.
+            codexAcpAgent.getSessionState("session-id").currentModelId = "m[high]";
+            const resolved = (codexAcpAgent as unknown as {effectiveTurnEffort: (s: unknown) => {effort: string}}).effectiveTurnEffort(codexAcpAgent.getSessionState("session-id"));
+            expect(resolved.effort).toBe("none");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});

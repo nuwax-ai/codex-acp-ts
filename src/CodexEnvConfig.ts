@@ -13,7 +13,9 @@ import {logger} from "./Logger";
 import {
     checkThinkingFieldsAgainstWire,
     getEnvThinkingConfig,
+    hasProviderFields,
     mergeThinkingSources,
+    providerFieldsOf,
     NUWAX_THINKING_CONFIG_ENV_VAR,
     type ThinkingEffortStyle,
 } from "./thinkingConfig";
@@ -193,17 +195,51 @@ export interface EnvGatewayConfig {
  * variables. Returns `null` when no env-driven gateway is requested (so
  * the ACP `authenticate` / `providers/set` flow remains the authority).
  */
+/** The environment's thinking intent when no environment gateway is active
+ * (a provider selected in config.toml); consumed once by the client. */
+let noGatewayIntent: {default_effort?: string; force_off?: boolean} | undefined;
+
+/** Takes the no-gateway intent recorded by the last {@link readGatewayConfigFromEnv}. */
+export function takeNoGatewayThinkingIntent(): {default_effort?: string; force_off?: boolean} | undefined {
+    const intent = noGatewayIntent;
+    noGatewayIntent = undefined;
+    return intent;
+}
+
 export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
     const baseUrl = resolveEnvAlias(NUWAX_BASE_URL_ENV_VAR, CODEX_BASE_URL_ENV_VAR);
     const bridge = parseEnvBridge(resolveEnvAlias(NUWAX_BRIDGE_ENV_VAR, CODEX_BRIDGE_ENV_VAR));
     const explicitThinkingOff = getEnvThinkingOff();
     if (!baseUrl.value) {
+        // (2026-12-06 review) parse the JSON before deciding anything: without
+        // the environment gateway there is no provider here to carry its
+        // fields, so a malformed object must still fail at startup and a valid
+        // one must not vanish silently. The intent fields ride the session and
+        // need no gateway; the provider fields are refused by name, pointing at
+        // the disk provider's own table.
+        const thinkingConfig = getEnvThinkingConfig();
         if (explicitThinkingOff && Object.keys(explicitThinkingOff).length > 0) {
             throw new Error(`${THINKING_OFF_SPELLINGS} require ${NUWAX_BASE_URL_ENV_VAR} or ${CODEX_BASE_URL_ENV_VAR} to bind them to a gateway.`);
         }
         if (bridge !== undefined) {
-            throw new Error(`${NUWAX_BASE_URL_ENV_VAR}/${CODEX_BASE_URL_ENV_VAR} is required for the environment gateway when a bridge (${NUWAX_BRIDGE_ENV_VAR}/${CODEX_BRIDGE_ENV_VAR}) is set.`);
+            throw new Error(`${NUWAX_BRIDGE_ENV_VAR}/${CODEX_BRIDGE_ENV_VAR} is required for the environment gateway when a bridge (${NUWAX_BRIDGE_ENV_VAR}/${CODEX_BRIDGE_ENV_VAR}) is set.`);
         }
+        if (thinkingConfig !== undefined && hasProviderFields(thinkingConfig)) {
+            const fields = Object.keys(providerFieldsOf(thinkingConfig)).join(", ");
+            throw new Error(
+                `${NUWAX_THINKING_CONFIG_ENV_VAR} names provider fields (${fields}) but no environment gateway is configured; `
+                + `set ${NUWAX_BASE_URL_ENV_VAR}/${CODEX_BASE_URL_ENV_VAR}, or declare the fields on the selected provider in config.toml`,
+            );
+        }
+        // No gateway: a disk-selected provider serves the session, but the
+        // environment's *intent* (the JSON's, merged with the legacy effort and
+        // disable variables) still describes this deployment and rides the
+        // session. Reported through a side channel so the `null` return keeps
+        // meaning "no environment gateway" for every existing caller.
+        noGatewayIntent = mergeThinkingSources(thinkingConfig, {
+            effort: getEnvReasoningEffort(),
+            disableThinking: isThinkingDisabled(),
+        }).intent;
         return null;
     }
 
@@ -288,7 +324,8 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
             ...(bridge === undefined ? {} : {experimental_bridge: bridge}),
             ...(apiKey ? {experimental_bearer_token: apiKey} : {}),
             ...(maxOutputTokens === undefined ? {} : {max_output_tokens: maxOutputTokens}),
-            ...(hasThinkingOff ? {thinking_off: thinkingOff} : {}),
+            // An empty map is a deliberate "none" (it clears a lower layer's map): carried, not dropped.
+            ...(merged.provider.thinking_off !== undefined ? {thinking_off: thinkingOff} : {}),
             ...(merged.provider.reasoning_effort_levels === undefined ? {} : {reasoning_effort_levels: merged.provider.reasoning_effort_levels}),
             ...(merged.provider.reasoning_can_disable === undefined ? {} : {reasoning_can_disable: merged.provider.reasoning_can_disable}),
             ...(merged.provider.thinking_effort_style === undefined ? {} : {thinking_effort_style: merged.provider.thinking_effort_style}),

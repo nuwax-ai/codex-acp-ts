@@ -14,7 +14,13 @@
  * operator's statement about this deployment.
  */
 
-import {NUWAX_MODEL_REASONING_EFFORT_ENV_VAR} from "./CodexEnvConfig";
+/**
+ * The effort variable's name, spelled here rather than imported: this module
+ * and `CodexEnvConfig` import each other, and a value read across a circular
+ * import during module evaluation arrives as `undefined` (that is exactly how
+ * `NUWAX_THINKING_CONFIG` once escaped the engine-child strip list).
+ */
+const NUWAX_MODEL_REASONING_EFFORT_ENV_VAR = "NUWAX_MODEL_REASONING_EFFORT";
 
 export const NUWAX_THINKING_CONFIG_ENV_VAR = "NUWAX_THINKING_CONFIG";
 
@@ -122,7 +128,8 @@ export function parseThinkingConfig(raw: string): ThinkingConfig {
         const styles = parsed['thinking_off'];
         if (!isRecord(styles)) fail(".thinking_off", "expected an object mapping model ids to mechanisms");
         const entries = Object.entries(styles);
-        if (entries.length === 0) fail(".thinking_off", "must name at least one model; omit the field");
+        // `{}` is a deliberate "no off mechanism on this deployment" (it clears a map a
+        // lower layer declared); the engine accepts it too.
         const out: Record<string, ThinkingOffMechanism> = {};
         for (const [model, mechanism] of entries) {
             if (model.trim() === "" || model !== model.trim()) {
@@ -149,6 +156,7 @@ export function parseThinkingConfig(raw: string): ThinkingConfig {
         if (config.thinking_off && Object.keys(config.thinking_off).length > 0) {
             fail(".thinking_off", "conflicts with reasoning_can_disable = false: a mechanism to turn thinking off on a deployment that cannot be turned off");
         }
+        // (an empty `thinking_off: {}` names no mechanism and does not conflict)
         if (config.reasoning_effort_levels === undefined) {
             fail(".reasoning_can_disable", "false needs reasoning_effort_levels: the gate that consults it runs only when tiers are declared");
         }
@@ -273,11 +281,20 @@ export function mergeThinkingSources(
             `${NUWAX_MODEL_REASONING_EFFORT_ENV_VAR} = \`${legacy.effort}\` conflicts with ${NUWAX_THINKING_CONFIG_ENV_VAR}.default_effort = \`${cfg.default_effort}\`; unset one of them`,
         );
     }
+    // (2026-12-06 review, parity with the engine's `merge_effort_intent`)
+    // `force_off`: the object's explicit value is the deployment's statement
+    // and wins over the legacy switch; absent, the legacy switch speaks.
     const forceOff = cfg.force_off ?? legacy.disableThinking;
     if (forceOff !== undefined) intent.force_off = forceOff;
+    // `default_effort`: `vendor_default` means "this deployment states no
+    // default", so an explicit legacy effort still stands — the engine keeps it
+    // too. A named default replaces it; equal values are one setting.
+    const legacyEffort = legacy.effort ? legacy.effort.toLowerCase() : undefined;
     const defaultEffort = forceOff
         ? "none"
-        : (cfg.default_effort ?? (legacy.effort ? legacy.effort.toLowerCase() : undefined));
-    if (defaultEffort !== undefined) intent.default_effort = defaultEffort;
+        : cfg.default_effort === "vendor_default"
+            ? legacyEffort
+            : (cfg.default_effort ?? legacyEffort);
+    if (defaultEffort !== undefined && defaultEffort !== "vendor_default") intent.default_effort = defaultEffort;
     return {provider, intent};
 }

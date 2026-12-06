@@ -163,10 +163,10 @@ export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels"
 | 字段 | 取值 | 作用 |
 | --- | --- | --- |
 | `default_effort` | `"vendor_default"` / `"none"` / 档位词(`low` `medium` `high` …) | 会话没有用户选择时用哪档。`vendor_default` = 不设显式档位。用户在宿主里选的档位**优先**于它 |
-| `force_off` | `true` / `false`(默认 `false`) | 把会话**钉**在关思考:宿主不能再改选其它档位(改选会被拒绝并点名此字段)。它钉的是"关"的**意图**;没声明写法时仍可能回退厂商默认,界面会提示 |
-| `reasoning_effort_levels` | 档位数组,如 `["low","high"]` | 允许哪些档位(rig Chat / Anthropic 线)。**只校验,不选**:选了表外档位在**请求发出前**报错;声明后宿主的档位选项就是这张表 |
+| `force_off` | `true` / `false`(默认 `false`) | 把会话**钉**在关思考,而且是**运行时锁**:宿主改选档位、旧版 `session/set_model`、CLI 的 `/model` 都改不掉(改选会被拒绝并点名此字段;引擎每一步都按锁解析档位)。它钉的是"关"的**意图**;没声明写法时仍可能回退厂商默认,界面会提示。模型本身不可关时回落到模型默认档位 |
+| `reasoning_effort_levels` | 档位数组,如 `["low","high"]` | 允许哪些档位(rig Chat / Anthropic 线)。**只校验,不选**:选了表外档位在**请求发出前**报错;声明后宿主的档位选项就是这张表。模型在引擎目录里且目录档位更宽时,只宣传**交集**(选不了的档位不该出现在菜单里);不会发明目录没有的档位 |
 | `reasoning_can_disable` | `true` / `false` | `false` = 显式关思考在请求前被拒(须同时给 `reasoning_effort_levels`);`true` = 只说能关、不指明写法,关思考仍按下面的决策走(没声明 `thinking_off` 就是省略 + 提示) |
-| `thinking_off` | `{"<精确模型ID>":"chat_template_kwargs"}` 或 `{"<精确模型ID>":"none"}` | **仅 Chat 线**。关思考怎么写:模板开关(`chat_template_kwargs.enable_thinking=false`,vLLM/sglang/Qwen 模板)或 OpenAI 写法(`reasoning_effort:"none"`) |
+| `thinking_off` | `{"<精确模型ID>":"chat_template_kwargs"}` 或 `{"<精确模型ID>":"none"}` | **仅 Chat 线**。关思考怎么写:模板开关(`chat_template_kwargs.enable_thinking=false`,vLLM/sglang/Qwen 模板)或 OpenAI 写法(`reasoning_effort:"none"`)。`{}` = 显式清除下层配置里的整张映射 |
 | `thinking_effort_style` | `"adaptive"` / `"output_config"` | **仅 Anthropic 线**。正档位怎么写:`adaptive` = `thinking:adaptive` + `output_config.effort`(MiMo、MiniMax 实测只认这种);`output_config` = 只发 `output_config.effort`(GLM-5.3 实测只认这种;不设时的默认) |
 
 **规则**
@@ -186,7 +186,10 @@ export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels"
 - **wire 不匹配在启动期报错**:`thinking_off` 只认 Chat 线,`thinking_effort_style` 只认 Anthropic 线,
   配错线直接点名变量。
 - **换部署不继承**:provider 字段与 `default_effort` / `force_off` 只作用于 JSON 所描述的那个
-  部署;宿主切到另一个地址(另一个 base URL)时,目标部署没下发就不带任何旧值。
+  部署。"同一部署"= 同一个 base URL + 同一条 wire + 同一个桥;宿主切到另一个地址、或同一地址的
+  另一条 wire 时,目标部署没下发就不带任何旧值,旧的单用途变量也不再替它说话。
+- **没有环境网关时**(只用 config.toml 选 provider):JSON 的意图字段照常生效(走会话);provider
+  字段因无处附着而**启动报错点名**,应写进该 provider 的表里。
 - **同一模型 ID 可以在不同部署声明不同写法**:JSON 绑定的是"当前部署",不是模型名。
 
 **显式关思考时的决策(Chat 线,首条命中即止)**:① `reasoning_can_disable=false` → 请求前拒绝;
