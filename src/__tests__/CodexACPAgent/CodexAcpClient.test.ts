@@ -4937,3 +4937,43 @@ describe("mergeGatewayConfig thinking fields (plan 2026-12-06)", () => {
         expect(provider).not.toHaveProperty("thinking_effort_style");
     });
 });
+
+// Fork (2026-12-06): a gateway model the engine's catalog does not list still needs
+// an entry with the provider's declared tiers, or the host can offer no tier.
+describe("fetchAvailableModels: the configured gateway model", () => {
+    it("appends the configured model with the declared tiers when the engine's list lacks it", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/anthropic");
+        vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
+        vi.stubEnv("NUWAX_MODEL", "gw-model-xyz");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"reasoning_effort_levels":["low","high"]}');
+        try {
+            const fixture = createCodexMockTestFixture();
+            const client = fixture.getCodexAcpClient();
+            (client as unknown as {codexClient: {listModels: () => Promise<unknown>}}).codexClient.listModels = async () =>
+                ({data: [{id: "gpt-x", model: "gpt-x"}], nextCursor: null});
+            const models = await client.fetchAvailableModels();
+            const entry = models.find(model => model.id === "gw-model-xyz");
+            expect(entry?.supportedReasoningEfforts.map(option => option.reasoningEffort)).toEqual(["low", "high"]);
+            // A model the engine lists is not duplicated.
+            expect(models.filter(model => model.id === "gpt-x")).toHaveLength(1);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("advertises no tier when the provider declares none", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_MODEL", "gw-model-xyz");
+        try {
+            const fixture = createCodexMockTestFixture();
+            const client = fixture.getCodexAcpClient();
+            (client as unknown as {codexClient: {listModels: () => Promise<unknown>}}).codexClient.listModels = async () =>
+                ({data: [], nextCursor: null});
+            const models = await client.fetchAvailableModels();
+            expect(models.find(model => model.id === "gw-model-xyz")?.supportedReasoningEfforts).toEqual([]);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});

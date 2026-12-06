@@ -3074,6 +3074,15 @@ export class CodexAcpServer {
 
     private applyReasoningEffortChange(sessionState: SessionState, value: string): void {
         const {model} = ModelId.fromString(sessionState.currentModelId);
+        // Fork (2026-12-06): `force_off` pins the session's intent to off; a
+        // host's explicit tier is refused by name rather than silently applied
+        // on this turn and undone on the next.
+        if (this.codexAcpClient.deploymentIntent()?.force_off && value !== "none") {
+            throw new Error(
+                "This deployment pins thinking off (NUWAX_THINKING_CONFIG.force_off = true); "
+                + "the reasoning effort cannot be changed.",
+            );
+        }
         // Fork (2026-11-10): selecting "vendor default" clears the explicit
         // tier. The engine then omits the field and the gateway applies its own
         // default — the state a fresh session starts in.

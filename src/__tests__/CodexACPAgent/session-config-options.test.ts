@@ -672,3 +672,21 @@ describe("explicit Off across wires (plan §2.0)", () => {
     });
 
 });
+
+describe("force_off pins the session (plan 2026-12-06)", () => {
+    it("refuses a host's explicit tier by name and keeps the off", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"force_off":true,"reasoning_effort_levels":["low","high"]}');
+        try {
+            const m = createTestModel({id: "m", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+            const {codexAcpAgent} = await createSession("m[none]", [m]);
+            await expect(codexAcpAgent.setSessionConfigOption({
+                sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "high",
+            })).rejects.toThrow(/force_off = true/);
+            expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("m[none]");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});

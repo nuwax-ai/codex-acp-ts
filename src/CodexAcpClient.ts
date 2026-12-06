@@ -28,6 +28,7 @@ import {
     NUWAX_THINKING_CONFIG_ENV_VAR,
 } from "./thinkingConfig";
 import type {McpServerStartupWaitOptions, McpStartupResult} from "./mcp/McpStartupTracker";
+import type {ReasoningEffortOption} from "./app-server/v2";
 import open from "open";
 import type {Disposable} from "vscode-jsonrpc";
 import type {
@@ -1793,7 +1794,7 @@ export class CodexAcpClient {
 
     /** The Codex models, narrowed to the ones that the `providers/set` gateway lists. */
     async fetchAvailableModels(): Promise<Model[]> {
-        const models: Model[] = [];
+        let models: Model[] = [];
         let cursor: string | null = null;
 
         do {
@@ -1803,7 +1804,24 @@ export class CodexAcpClient {
         } while (cursor);
 
         const listed = await this.getGatewayListedModels();
-        return listed === null ? models : narrowToListedModels(models, listed);
+        models = listed === null ? models : narrowToListedModels(models, listed);
+        // Fork (2026-12-06): a gateway model the engine's catalog does not list
+        // is still the session's model — the effort option is built from
+        // `supportedReasoningEfforts`, and without an entry the host can offer
+        // no tier at all. Synthesize it from the gateway's own declaration:
+        // the tiers are the provider's `reasoning_effort_levels`, the exact list
+        // the bridge gates by; nothing is inferred beyond that.
+        return this.withConfiguredGatewayModel(models);
+    }
+
+    /** The configured gateway model, appended when the engine's list lacks it. */
+    private withConfiguredGatewayModel(models: Model[]): Model[] {
+        const configured = this.effectiveModel(null);
+        if (configured === null || models.some(model => model.id === configured)) {
+            return models;
+        }
+        const tiers = this.gatewayConfig?.config.reasoning_effort_levels ?? [];
+        return [...models, gatewayModelEntry(configured, tiers)];
     }
 
     private async getGatewayListedModels(): Promise<GatewayModelIds | null> {
@@ -1979,6 +1997,41 @@ function readGatewayWireApi(meta: acp.SetProviderRequest["_meta"]): WireApi | un
         {wire_api: raw},
         `Unsupported wire_api ${JSON.stringify(raw)}; supported: chat, responses`,
     );
+}
+
+/** The positive tier words the engine spells (`codex_protocol::ReasoningEffort`). */
+const REASONING_EFFORT_WORDS: ReadonlySet<string> = new Set([
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+]);
+
+/** A gateway model the engine's catalog does not list: the entry a session
+ * needs so the effort option exists. Tiers come from the provider's declared
+ * list only; an undeclared model advertises none, exactly as before. */
+function gatewayModelEntry(modelId: string, tiers: ReadonlyArray<string>): Model {
+    const efforts: Array<ReasoningEffortOption> = tiers
+        .filter((tier): tier is ReasoningEffort => REASONING_EFFORT_WORDS.has(tier))
+        .map(tier => ({reasoningEffort: tier, description: tier}));
+    return {
+        id: modelId,
+        model: modelId,
+        upgrade: null,
+        upgradeInfo: null,
+        availabilityNux: null,
+        displayName: modelId,
+        description: `Gateway model ${modelId}`,
+        modelSpecialty: null,
+        hidden: false,
+        supportedReasoningEfforts: efforts,
+        defaultReasoningEffort: efforts[0]?.reasoningEffort ?? ("none" as ReasoningEffort),
+        inputModalities: ["text", "image"],
+        supportsPersonality: false,
+        multiAgentVersion: null,
+        additionalSpeedTiers: [],
+        serviceTiers: [],
+        defaultServiceTier: null,
+        availableAccessPrograms: null,
+        isDefault: false,
+    } as Model;
 }
 
 /** `_meta.thinking` / `_meta.thinking_config` on `providers/set`: the same
