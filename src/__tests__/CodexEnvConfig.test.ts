@@ -21,6 +21,7 @@ import {
     NUWAX_MAX_OUTPUT_TOKENS_ENV_VAR,
     NUWAX_MODEL_CONTEXT_WINDOW_ENV_VAR,
     NUWAX_MODEL_ENV_VAR,
+    NUWAX_DISABLE_THINKING_ENV_VAR,
     NUWAX_MODEL_REASONING_EFFORT_ENV_VAR,
     NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR,
     NUWAX_THINKING_OFF_ENV_VAR,
@@ -50,6 +51,7 @@ const ENV_VARS = [
     "NUWAX_REASONING_EFFORT_LEVELS",
     "NUWAX_THINKING_OFF",
     "NUWAX_THINKING_OFF_STYLE",
+    "NUWAX_THINKING_CONFIG",
     NUWAX_MODEL_ENV_VAR,
     NUWAX_MODEL_CONTEXT_WINDOW_ENV_VAR,
     NUWAX_MAX_OUTPUT_TOKENS_ENV_VAR,
@@ -427,13 +429,18 @@ describe("NUWAX_* aliases for the ACP gateway variables", () => {
         });
     });
 
-    it("forwards the declared tiers to the app-server child, which enforces them", () => {
+    it("carries the declared tiers into the gateway provider and strips the variable from the child (2026-12-06)", () => {
+        // The env gateway's provider is built here; the engine has no provider
+        // to attach a forwarded NUWAX_REASONING_EFFORT_LEVELS to. The tiers
+        // reach the provider definition, and the child sees no orphan.
         withEnv({
             [NUWAX_BASE_URL_ENV_VAR]: "https://api.example.com",
+            [NUWAX_WIRE_API_ENV_VAR]: "chat",
             [NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR]: "low,high,max",
         }, () => {
+            expect(readGatewayConfigFromEnv()?.config.reasoning_effort_levels).toEqual(["low", "high", "max"]);
             const child = childProcessEnv();
-            expect(child[NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR]).toBe("low,high,max");
+            expect(child).not.toHaveProperty(NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR);
         });
     });
 
@@ -565,4 +572,35 @@ describe("NUWAX_THINKING_OFF_STYLE", () => {
             expect(() => readGatewayConfigFromEnv()).toThrow(/require NUWAX_BASE_URL or CODEX_BASE_URL/);
         });
     });
+});
+
+// Fork (2026-12-06, thinking-json-config-plan §5): three regressions to
+// reproduce before NUWAX_THINKING_CONFIG lands.
+describe("thinking config regressions (plan 2026-12-06)", () => {
+    const chatGateway = {
+        [NUWAX_BASE_URL_ENV_VAR]: "https://api.example.com",
+        [NUWAX_WIRE_API_ENV_VAR]: "chat",
+    };
+
+    it("does not forward the single-purpose thinking variables to the engine child as orphans", () => {
+        // The env gateway's provider is built in the adapter; the engine has
+        // no provider to attach these to, so forwarding them raw is either an
+        // error or a silently ignored second default.
+        withEnv({
+            ...chatGateway,
+            [NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR]: "low,high,max",
+            [NUWAX_MODEL_REASONING_EFFORT_ENV_VAR]: "high",
+            [NUWAX_DISABLE_THINKING_ENV_VAR]: "1",
+            [CODEX_MODEL_REASONING_EFFORT_ENV_VAR]: "high",
+            "CODEX_DISABLE_THINKING": "1",
+        }, () => {
+            const child = childProcessEnv();
+            expect(child).not.toHaveProperty(NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR);
+            expect(child).not.toHaveProperty(NUWAX_MODEL_REASONING_EFFORT_ENV_VAR);
+            expect(child).not.toHaveProperty(CODEX_MODEL_REASONING_EFFORT_ENV_VAR);
+            expect(child).not.toHaveProperty(NUWAX_DISABLE_THINKING_ENV_VAR);
+            expect(child).not.toHaveProperty("CODEX_DISABLE_THINKING");
+        });
+    });
+
 });

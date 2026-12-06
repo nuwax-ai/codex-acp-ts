@@ -279,7 +279,8 @@ spellings. Both set to different values → startup error (split-brain guard).
 | `NUWAX_DISABLE_THINKING` | `true` = force reasoning effort to `none`. |
 | `NUWAX_MODEL_REASONING_EFFORT` | Reasoning effort override. |
 | `NUWAX_REASONING_EFFORT_LEVELS` | Comma-separated tier list for validation. `NUWAX_` only. |
-| `NUWAX_THINKING_OFF_STYLE` | Per-model Chat off mechanism, JSON: `{"qwen4-35b-a3b":"chat_template_kwargs"}` or `{"qwen3.8-27b":"none"}`. Passed through as the provider's `thinking_off`; chat wire + rig bridge only; an unknown mechanism fails at startup naming the variable. `NUWAX_` only (2026-12-05). The deprecated `NUWAX_THINKING_OFF` (1.2.72) is an alias: both set and equal after parsing is fine, a conflict names both. No inference — not by model name, not by endpoint: an undeclared model sends no switch and the engine reports the vendor-default fallback. Which word a self-hosted deployment takes is the operator's statement (probe, then declare). |
+| `NUWAX_THINKING_CONFIG` | One JSON object for the current deployment's thinking behaviour (2026-12-06): `default_effort` (`"vendor_default"` / `"none"` / a tier), `force_off`, `reasoning_effort_levels`, `reasoning_can_disable`, `thinking_off` (Chat), `thinking_effort_style` (Anthropic). Merged per field with the single-purpose variables below: equal after parsing is idempotent, a conflict names both. The intent fields ride the session (a user's explicit tier wins; `force_off` pins it); the provider fields land on the env gateway's provider. Unknown fields, `null`, wrong types, blank ids, illegal words and cross-field conflicts fail at `initialize` naming the variable and path. Nothing is inferred from endpoints or model names. |
+| `NUWAX_THINKING_OFF_STYLE` | Per-model Chat off mechanism, JSON: `{"qwen4-35b-a3b":"chat_template_kwargs"}`
 | `NUWAX_TOOL_SEARCH` | `false` = expose MCP tools directly. |
 
 ### Sandbox presets (fork, 2026-11-14)

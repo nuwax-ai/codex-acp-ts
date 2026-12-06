@@ -4877,3 +4877,39 @@ describe("CodexAcpClient.offDecision (plan §2.0)", () => {
         expect(anthropic.routeIsRigChat("gw")).toBe(false);
     });
 });
+
+// Fork (2026-12-06, thinking-json-config-plan §5): same-id provider merges.
+describe("mergeGatewayConfig thinking fields (plan 2026-12-06)", () => {
+    function clientWithDiskProvider(fields: Record<string, unknown>, wire: "chat" | "anthropic", baseUrl: string) {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        const init = client.initialize.bind(client);
+        vi.spyOn(client, "initialize").mockImplementation(async (opts) => {
+            await init(opts);
+            (client as unknown as {config: unknown}).config = {
+                model_providers: {"custom-gateway": {name: "gw", base_url: baseUrl, wire_api: wire, ...fields}},
+                model_provider: "custom-gateway",
+            };
+        });
+        return client;
+    }
+    it("keeps a same-deployment provider's Anthropic effort style across a providers/set with the same address", async () => {
+        const client = clientWithDiskProvider({thinking_effort_style: "adaptive", reasoning_effort_levels: ["low", "high"]}, "anthropic", "https://api.example.com");
+        await client.initialize({});
+        (client as unknown as {applyGatewayConfig: (p: unknown, s: string) => void}).applyGatewayConfig(
+            {baseUrl: "https://api.example.com", apiType: "anthropic", headers: {}}, "env",
+        );
+        const provider = (client.getModelProviderOverrides("custom-gateway") as {model_providers?: Record<string, Record<string, unknown>>} | undefined)?.model_providers?.["custom-gateway"];
+        expect(provider?.["thinking_effort_style"]).toBe("adaptive");
+        expect(provider?.["reasoning_effort_levels"]).toEqual(["low", "high"]);
+    });
+    it("drops the old deployment's thinking fields when the same provider id moves to another address", async () => {
+        const client = clientWithDiskProvider({thinking_effort_style: "adaptive"}, "anthropic", "https://old.example.com");
+        await client.initialize({});
+        (client as unknown as {applyGatewayConfig: (p: unknown, s: string) => void}).applyGatewayConfig(
+            {baseUrl: "https://new.example.com", apiType: "anthropic", headers: {}}, "env",
+        );
+        const provider = (client.getModelProviderOverrides("custom-gateway") as {model_providers?: Record<string, Record<string, unknown>>} | undefined)?.model_providers?.["custom-gateway"];
+        expect(provider).not.toHaveProperty("thinking_effort_style");
+    });
+});

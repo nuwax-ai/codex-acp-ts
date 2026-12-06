@@ -141,7 +141,8 @@ provider 的模型",不会切端点。
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 可选:模型真实上下文窗口(token)。非目录模型建议显式给,压缩阈值由它派生 |
 | `NUWAX_MODEL_REASONING_EFFORT` | 推理力度:`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` 等;不设则不发档位字段、由平台默认执行(ACP 侧另有 `NUWAX_DISABLE_THINKING`,见 §2.3) |
 | `NUWAX_REASONING_EFFORT_LEVELS` | 可选:逗号分隔的档位表,声明该网关模型**真实接受**的档位(如 GLM-5.3-Flash 是 `low,high,max`)。常用档位词是 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra`;`none` / `off` 不是档位,写进去会报错(引擎判定:这两个词描述的是"能否关思考"这一独立轴,不是档位)。声明后,选了表里没有的档位、或关思考,都会在**请求发出前**报错(指出缺哪个档位),而不是被网关静默映射成别的档位——直连官方端点也可能不校验(实测对 `medium`/`minimal`/`ultra` 一律返回 200),所以 200 不代表档位被采纳。不设则保持宽松、不校验 |
-| `NUWAX_THINKING_OFF_STYLE` | 可选。按精确模型 ID 声明 rig Chat 线的关闭写法：`chat_template_kwargs`（vLLM/sglang/Qwen 模板开关）或 `none`（OpenAI 写法 `reasoning_effort:"none"`）。旧名 `NUWAX_THINKING_OFF` 仍可用（两者都设且解析后相同视为一致，不同则点名两个变量报错）。**不推断端点或模型名**：未声明的模型显式关闭时不发开关，引擎回退厂商默认并提示"本轮使用厂商默认"（省略后是否仍思考取决于部署的模板默认——用抓包或 `/tokenize` 确认后再声明）。 |
+| `NUWAX_THINKING_CONFIG` | **推荐（2026-12-06）**。一个 JSON 对象描述当前部署的思考行为：`default_effort`（`"vendor_default"` / `"none"` / 档位）、`force_off`、`reasoning_effort_levels`、`reasoning_can_disable`、`thinking_off`（Chat 线）、`thinking_effort_style`（Anthropic 线）。与下面的单用途变量**按字段合并**：解析后相同视为一致，不同则点名两边报错。意图字段（`default_effort` / `force_off`）走会话——用户显式选的档位优先，`force_off` 把它钉在关；provider 字段落到环境网关的 provider 定义。未知字段、`null`、类型错、空白 id、非法词、跨字段冲突都在启动时报错并点名变量与路径。不按端点或模型名推断。 |
+| `NUWAX_THINKING_OFF_STYLE` | 可选。按精确模型 ID 声明 rig Chat 线的关闭写法：`chat_template_kwargs`（vLLM/sgl
 
 `NUWAX_REASONING_EFFORT_LEVELS` 必须能附着到一个 provider:随网关启动组使用,或配合
 `-c model_provider=<id>`。纯 config.toml 选 provider 时**不要用**这个环境变量

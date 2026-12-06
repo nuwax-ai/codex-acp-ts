@@ -10,6 +10,13 @@
  */
 import {CODEX_API_KEY_ENV_VAR, OPENAI_API_KEY_ENV_VAR} from "./CodexAuthMethod";
 import {logger} from "./Logger";
+import {
+    checkThinkingFieldsAgainstWire,
+    getEnvThinkingConfig,
+    mergeThinkingSources,
+    NUWAX_THINKING_CONFIG_ENV_VAR,
+    type ThinkingEffortStyle,
+} from "./thinkingConfig";
 
 // ---------------------------------------------------------------------------
 // Public env var names
@@ -163,6 +170,17 @@ export interface EnvGatewayConfig {
         max_output_tokens?: number;
         /** Per-model Chat off mechanism; see `getEnvThinkingOff`. */
         thinking_off?: Record<string, ThinkingOffMechanism>;
+        /** Allowed tiers on the rig Chat / Anthropic wires. */
+        reasoning_effort_levels?: string[];
+        /** Whether thinking may be turned off on this deployment. */
+        reasoning_can_disable?: boolean;
+        /** How a positive tier is spelled on the Anthropic wire. */
+        thinking_effort_style?: ThinkingEffortStyle;
+    };
+    /** The deployment's intent (`default_effort` / `force_off`), merged with the legacy variables. */
+    intent: {
+        default_effort?: string;
+        force_off?: boolean;
     };
 }
 
@@ -218,7 +236,18 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
     // Plan §2.0 (2026-12-04): no inference. An unlisted model sends nothing
     // for an explicit off and the engine reports the vendor-default fallback;
     // the switch is sent only when the operator declared it.
-    const thinkingOff = explicitThinkingOff;
+    // Fork (2026-12-06): the JSON object and the single-purpose variables
+    // describe the same fields; merge per field (equal is idempotent, a
+    // conflict names both). The legacy intent variables are consumed here too
+    // so the engine child never receives a second default.
+    const thinkingConfig = getEnvThinkingConfig();
+    const merged = mergeThinkingSources(thinkingConfig, {
+        effortLevels: getEnvReasoningEffortLevels(),
+        thinkingOff: explicitThinkingOff,
+        effort: getEnvReasoningEffort(),
+        disableThinking: isThinkingDisabled(),
+    });
+    const thinkingOff = merged.provider.thinking_off;
     const hasThinkingOff = thinkingOff !== undefined && Object.keys(thinkingOff).length > 0;
     if (hasThinkingOff) {
         if (wireApi !== "chat") {
@@ -233,6 +262,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
             );
         }
     }
+    checkThinkingFieldsAgainstWire(merged.provider, wireApi, bridge, NUWAX_THINKING_CONFIG_ENV_VAR);
 
     logger.log("Auto-configured gateway from env", {
         baseUrlConfigured: true,
@@ -259,7 +289,13 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
             ...(apiKey ? {experimental_bearer_token: apiKey} : {}),
             ...(maxOutputTokens === undefined ? {} : {max_output_tokens: maxOutputTokens}),
             ...(hasThinkingOff ? {thinking_off: thinkingOff} : {}),
+            ...(merged.provider.reasoning_effort_levels === undefined ? {} : {reasoning_effort_levels: merged.provider.reasoning_effort_levels}),
+            ...(merged.provider.reasoning_can_disable === undefined ? {} : {reasoning_can_disable: merged.provider.reasoning_can_disable}),
+            ...(merged.provider.thinking_effort_style === undefined ? {} : {thinking_effort_style: merged.provider.thinking_effort_style}),
         },
+        // The deployment's intent, for the session to apply when the user has
+        // not chosen a tier (see CodexAcpServer).
+        intent: merged.intent,
     };
 }
 
@@ -395,6 +431,16 @@ const CONSUMED_NUWAX_ENV_VARS: readonly string[] = [
     NUWAX_BRIDGE_ENV_VAR,
     NUWAX_THINKING_OFF_STYLE_ENV_VAR,
     NUWAX_THINKING_OFF_ENV_VAR,
+    // Fork (2026-12-06): these are consumed into the gateway config and the
+    // session intent; forwarded raw they reach an engine with no provider to
+    // attach them to.
+    NUWAX_THINKING_CONFIG_ENV_VAR,
+    NUWAX_REASONING_EFFORT_LEVELS_ENV_VAR,
+    "CODEX_REASONING_EFFORT_LEVELS",
+    NUWAX_DISABLE_THINKING_ENV_VAR,
+    "CODEX_DISABLE_THINKING",
+    NUWAX_MODEL_REASONING_EFFORT_ENV_VAR,
+    CODEX_MODEL_REASONING_EFFORT_ENV_VAR,
 ];
 
 /** Returns the custom provider id from env, or the default "custom-gateway". */

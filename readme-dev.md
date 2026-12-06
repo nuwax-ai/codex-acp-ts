@@ -35,11 +35,17 @@ its bridge selection and its credentials, following the usual precedence. Since 
 every gateway variable accepts its `NUWAX_*` alias (`NUWAX_BRIDGE` included — the old rule that deliberately
 ignored it is repealed): aliases are consumed into the gateway entry and stripped from the app-server child
 environment, so the harness CLI's own `NUWAX_*` startup group never sees orphan variables through this path.
-Set `NUWAX_THINKING_OFF` to a JSON map of exact model IDs to `"chat_template_kwargs"`
-on a rig Chat gateway. Use `{}` to disable inference. With no declaration, the adapter applies the
-verified mapping wherever the gateway serves exactly `qwen4-35b-a3b` (any deployment).
-An explicit Off using this mapping requires the running Harness to report version 0.18.85 or later,
-including when `NUWAX_PATH` overrides the bundled binary.
+Set `NUWAX_THINKING_CONFIG` (2026-12-06) to one JSON object describing the deployment's thinking
+behaviour — `default_effort`, `force_off`, `reasoning_effort_levels`, `reasoning_can_disable`,
+`thinking_off` (per exact model id, Chat wire) and `thinking_effort_style` (Anthropic wire). It is
+merged per field with the single-purpose variables (`NUWAX_MODEL_REASONING_EFFORT`,
+`NUWAX_DISABLE_THINKING`, `NUWAX_REASONING_EFFORT_LEVELS`, `NUWAX_THINKING_OFF_STYLE` / the
+deprecated `NUWAX_THINKING_OFF`): equal after parsing is one setting, a conflict names both.
+Nothing is inferred from endpoints or model names; a bad object fails at `initialize` naming the
+variable and the field path. The provider fields land on the env gateway's provider; the intent
+fields ride the session (a user's explicit tier wins, `force_off` pins it). All consumed thinking
+variables are stripped from the app-server child. A `providers/set` for the same base URL and wire
+keeps the thinking fields the provider already declared; one for another address inherits none.
 
 For a user-facing walkthrough (adapter and CLI, with per-provider setup examples), see [my-docs/usage-guide.md](my-docs/usage-guide.md).
 

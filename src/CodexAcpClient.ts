@@ -17,6 +17,16 @@ import type {
 } from "./CodexAppServerClient";
 import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, isThinkingOffMechanism,
 } from "./CodexEnvConfig";
+import {
+    checkThinkingFieldsAgainstWire,
+    getEnvThinkingConfig,
+    mergeThinkingSources,
+    parseThinkingConfig,
+    providerFieldsOf,
+    type ThinkingEffortStyle,
+    type ThinkingProviderFields,
+    NUWAX_THINKING_CONFIG_ENV_VAR,
+} from "./thinkingConfig";
 import type {McpServerStartupWaitOptions, McpStartupResult} from "./mcp/McpStartupTracker";
 import open from "open";
 import type {Disposable} from "vscode-jsonrpc";
@@ -365,6 +375,7 @@ export class CodexAcpClient {
             apiType: GatewayAuthMethod._meta.gateway.protocol,
             headers: gatewaySettings.headers,
             providerName: gatewaySettings.providerName,
+            intent: this.gatewayConfig?.intent,
         }, "authentication");
 
         return true;
@@ -489,6 +500,8 @@ export class CodexAcpClient {
             baseUrl: request.baseUrl,
             headers: request.headers,
             wireApi: readGatewayWireApi(request._meta),
+            thinking: readGatewayThinking(request._meta),
+            intent: readGatewayIntent(request._meta),
         });
         if (!URL.canParse(request.baseUrl) || !["http:", "https:"].includes(new URL(request.baseUrl).protocol)) {
             throw RequestError.invalidParams({baseUrl: request.baseUrl}, "baseUrl must be an http(s) URL");
@@ -1403,11 +1416,26 @@ export class CodexAcpClient {
      * on the pick sets `NUWAX_MODEL_REASONING_EFFORT` explicitly.
      */
     private fallbackEffort(): string {
-        const asked = getEnvReasoningEffort();
-        if (asked) {
+        // Fork (2026-12-06): the deployment's intent — `NUWAX_THINKING_CONFIG`
+        // merged with the legacy effort variable — replaces the bare env read.
+        // `vendor_default` (or nothing) is the sentinel: no explicit tier.
+        const intent = this.deploymentIntent();
+        if (intent?.force_off) return "none";
+        const asked = intent?.default_effort;
+        if (asked && asked !== "vendor_default") {
             return asked;
         }
+        if (asked === "vendor_default") return DEFAULT_EFFORT;
+        const legacy = getEnvReasoningEffort();
+        if (legacy) {
+            return legacy;
+        }
         return DEFAULT_EFFORT;
+    }
+
+    /** The current deployment's thinking intent, as the active gateway carries it. */
+    deploymentIntent(): {default_effort?: string; force_off?: boolean} | undefined {
+        return this.gatewayConfig?.intent;
     }
 
     /**
@@ -1415,9 +1443,10 @@ export class CodexAcpClient {
      * Falls back to model defaults if parameters are missing or unsupported.
      */
     createModelId(availableModels: Model[], modelId: string | null, reasoningEffort: ReasoningEffort | null): ModelId {
-        // CODEX_DISABLE_THINKING pins the effort to "none" for a custom gateway that cannot reason.
+        // The deployment's `force_off` (or the legacy CODEX_DISABLE_THINKING
+        // when no env gateway is active) pins the effort to "none".
         const effectiveEffort: ReasoningEffort | null =
-            isThinkingDisabled() ? "none" : reasoningEffort;
+            (this.deploymentIntent()?.force_off ?? isThinkingDisabled()) ? "none" : reasoningEffort;
 
         const selectedModel = availableModels.find(m => m.id === modelId);
         if (selectedModel) {
@@ -1905,8 +1934,13 @@ export interface GatewayConfig {
         experimental_bridge?: EnvBridge,
         experimental_bearer_token?: string,
         max_output_tokens?: number,
-        thinking_off?: Record<string, ThinkingOffMechanism>,
+        thinking_off?: Record<string, ThinkingOffMechanism>;
+        reasoning_effort_levels?: string[];
+        reasoning_can_disable?: boolean;
+        thinking_effort_style?: ThinkingEffortStyle;
     };
+    /** The deployment's intent, applied to a session that has no user choice. */
+    intent?: {default_effort?: string; force_off?: boolean};
     /** The models a `providers/set` gateway lists; `null` means no catalog filter. */
     listedModels?: GatewayModelIds | null;
     /** Present only after Harness confirms the policy context for this listing. */
@@ -1920,6 +1954,9 @@ type GatewayRoutingParams = {
     apiType: acp.LlmProtocol;
     /** Explicit OpenAI-family wire (`chat`/`responses`); `undefined` follows `apiType`. */
     wireApi?: WireApi | undefined;
+    /** Thinking fields and intent for the deployment (fork 2026-12-06). */
+    thinking?: Partial<ThinkingProviderFields> | undefined;
+    intent?: {default_effort?: string; force_off?: boolean} | undefined;
 };
 
 /**
@@ -1935,6 +1972,43 @@ function readGatewayWireApi(meta: acp.SetProviderRequest["_meta"]): WireApi | un
         {wire_api: raw},
         `Unsupported wire_api ${JSON.stringify(raw)}; supported: chat, responses`,
     );
+}
+
+/** `_meta.thinking` / `_meta.thinking_config` on `providers/set`: the same
+ * object as `NUWAX_THINKING_CONFIG`, validated the same way (fork 2026-12-06). */
+function readGatewayThinking(meta: acp.SetProviderRequest["_meta"]): Partial<ThinkingProviderFields> | undefined {
+    const raw = meta?.["thinking"] ?? meta?.["thinking_config"];
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "string") {
+        return providerFieldsOf(parseThinkingConfig(raw));
+    }
+    if (!isJsonObject(raw)) {
+        throw RequestError.invalidParams({thinking: raw}, "thinking must be the NUWAX_THINKING_CONFIG object or its JSON text");
+    }
+    const config = parseThinkingConfig(JSON.stringify(raw));
+    const fields = providerFieldsOf(config);
+    if (config.default_effort !== undefined || config.force_off !== undefined) {
+        // The object carries intent too; keep it on the gateway so the session
+        // can apply it. (`readGatewayIntent` reads the same key.)
+        (meta as Record<string, unknown>)["__thinking_intent"] = {
+            ...(config.default_effort !== undefined ? {default_effort: config.default_effort} : {}),
+            ...(config.force_off !== undefined ? {force_off: config.force_off} : {}),
+        };
+    }
+    return fields;
+}
+
+function readGatewayIntent(meta: acp.SetProviderRequest["_meta"]): {default_effort?: string; force_off?: boolean} | undefined {
+    const hidden = (meta as Record<string, unknown> | undefined)?.["__thinking_intent"];
+    if (isJsonObject(hidden)) {
+        return hidden as {default_effort?: string; force_off?: boolean};
+    }
+    const raw = meta?.["intent"];
+    if (!isJsonObject(raw)) return undefined;
+    const out: {default_effort?: string; force_off?: boolean} = {};
+    if (typeof raw["default_effort"] === "string") out.default_effort = raw["default_effort"];
+    if (typeof raw["force_off"] === "boolean") out.force_off = raw["force_off"];
+    return out;
 }
 
 /** The custom gateway routing for `params`, not yet listed. Throws `invalid_params` like {@link CodexAcpClient.setProvider}. */
@@ -1979,10 +2053,14 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
     // reaches the provider. The guards match readGatewayConfigFromEnv.
     // The authenticate path sets no bridge, so the gateway is the default rig
     // one; only the wire guard applies here (the env gateway checks both).
-    const thinkingOff = getEnvThinkingOff();
-    if (thinkingOff !== undefined && Object.keys(thinkingOff).length > 0 && wireApi !== "chat") {
-        throw new Error(`NUWAX_THINKING_OFF_STYLE applies to the chat wire only; this gateway uses "${wireApi}".`);
-    }
+    // The deployment's thinking fields: passed in (env gateway, `_meta`), else
+    // the env object merged with the legacy variables. Checked against the
+    // wire here so a mismatch fails the call, not the first request.
+    const thinking = params.thinking ?? mergeThinkingSources(getEnvThinkingConfig(), {
+        effortLevels: getEnvReasoningEffortLevels(),
+        thinkingOff: getEnvThinkingOff(),
+    }).provider;
+    checkThinkingFieldsAgainstWire(thinking, wireApi, undefined, NUWAX_THINKING_CONFIG_ENV_VAR);
     return {
         modelProvider: CUSTOM_GATEWAY_PROVIDER_ID,
         apiType,
@@ -1991,8 +2069,9 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
             base_url: params.baseUrl,
             http_headers: headers,
             wire_api: wireApi,
-            ...(thinkingOff === undefined ? {} : {thinking_off: thinkingOff}),
+            ...thinking,
         },
+        ...(params.intent ? {intent: params.intent} : {}),
         listedModels: null,
     };
 }
@@ -2133,20 +2212,45 @@ function gatewayApiTypeFromConfig(gatewayConfig: GatewayConfig): acp.LlmProtocol
     return gatewayConfig.config.wire_api === "anthropic" ? "anthropic" : "openai";
 }
 
-function mergeGatewayConfig(config: JsonObject, gatewayConfig: GatewayConfig | null): JsonObject {
-    if (gatewayConfig !== null) {
-        const newConfig = {...config};
-        if (!newConfig["model_providers"] || typeof newConfig["model_providers"] !== 'object') {
-            newConfig["model_providers"] = {};
-        } else {
-            newConfig["model_providers"] = {...newConfig["model_providers"] as JsonObject};
-        }
+const THINKING_PROVIDER_FIELDS = [
+    "reasoning_effort_levels", "reasoning_can_disable", "thinking_off", "thinking_effort_style",
+] as const;
 
-        newConfig["model_providers"][gatewayConfig.modelProvider] = gatewayConfig.config;
-        return newConfig;
-    } else {
+/**
+ * Merges the gateway definition into the config (fork 2026-12-06,
+ * thinking-json-config-plan §3 T2). The routing and credential fields always
+ * come from the gateway. The thinking fields describe the *deployment*, so:
+ * a gateway for the same base URL and wire as the provider already in config
+ * keeps the thinking fields that provider declared and the gateway did not
+ * bring; a gateway for another address is another deployment and inherits
+ * nothing from the old one.
+ */
+function mergeGatewayConfig(config: JsonObject, gatewayConfig: GatewayConfig | null): JsonObject {
+    if (gatewayConfig === null) {
         return config;
     }
+    const newConfig = {...config};
+    if (!newConfig["model_providers"] || typeof newConfig["model_providers"] !== 'object') {
+        newConfig["model_providers"] = {};
+    } else {
+        newConfig["model_providers"] = {...newConfig["model_providers"] as JsonObject};
+    }
+    const providers = newConfig["model_providers"] as JsonObject;
+    const existing = providers[gatewayConfig.modelProvider];
+    const merged: JsonObject = {...gatewayConfig.config};
+    if (isJsonObject(existing)) {
+        const sameDeployment = existing["base_url"] === gatewayConfig.config.base_url
+            && existing["wire_api"] === gatewayConfig.config.wire_api;
+        if (sameDeployment) {
+            for (const field of THINKING_PROVIDER_FIELDS) {
+                if (merged[field] === undefined && existing[field] !== undefined) {
+                    merged[field] = existing[field];
+                }
+            }
+        }
+    }
+    providers[gatewayConfig.modelProvider] = merged;
+    return newConfig;
 }
 
 async function* noItems<T>(): AsyncGenerator<T[]> {}
