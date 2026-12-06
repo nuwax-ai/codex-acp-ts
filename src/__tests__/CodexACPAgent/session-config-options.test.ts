@@ -732,3 +732,26 @@ describe("force_off holds at every entry (codex review 2026-12-06)", () => {
         }
     });
 });
+
+describe("force_off: the sentinel stays selectable (review round 2)", () => {
+    it("a pinned session may clear the explicit tier (vendor default) but not pick a positive one", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"force_off":true,"reasoning_effort_levels":["low","high"]}');
+        try {
+            const m = createTestModel({id: "m", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+            const {codexAcpAgent} = await createSession("m[none]", [m]);
+            await expect(codexAcpAgent.setSessionConfigOption({
+                sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "default",
+            })).resolves.toBeDefined();
+            // Still pinned: the turn resolves to off, and a positive tier is refused.
+            const resolved = (codexAcpAgent as unknown as {effectiveTurnEffort: (s: unknown) => {effort: string}}).effectiveTurnEffort(codexAcpAgent.getSessionState("session-id"));
+            expect(resolved.effort).toBe("none");
+            await expect(codexAcpAgent.setSessionConfigOption({
+                sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "high",
+            })).rejects.toThrow(/force_off = true/);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});

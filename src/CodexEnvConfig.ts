@@ -195,15 +195,17 @@ export interface EnvGatewayConfig {
  * variables. Returns `null` when no env-driven gateway is requested (so
  * the ACP `authenticate` / `providers/set` flow remains the authority).
  */
-/** The environment's thinking intent when no environment gateway is active
- * (a provider selected in config.toml); consumed once by the client. */
-let noGatewayIntent: {default_effort?: string; force_off?: boolean} | undefined;
-
-/** Takes the no-gateway intent recorded by the last {@link readGatewayConfigFromEnv}. */
-export function takeNoGatewayThinkingIntent(): {default_effort?: string; force_off?: boolean} | undefined {
-    const intent = noGatewayIntent;
-    noGatewayIntent = undefined;
-    return intent;
+/**
+ * The environment's thinking intent as it applies when no environment gateway
+ * is active (a provider selected in config.toml): the JSON merged with the
+ * legacy variables. Re-computed on each call so the answer never depends on
+ * when a previous caller last asked.
+ */
+export function noGatewayThinkingIntent(): {default_effort?: string; force_off?: boolean} | undefined {
+    return mergeThinkingSources(getEnvThinkingConfig(), {
+        effort: getEnvReasoningEffort(),
+        disableThinking: isThinkingDisabled(),
+    }).intent;
 }
 
 export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
@@ -231,15 +233,11 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
                 + `set ${NUWAX_BASE_URL_ENV_VAR}/${CODEX_BASE_URL_ENV_VAR}, or declare the fields on the selected provider in config.toml`,
             );
         }
-        // No gateway: a disk-selected provider serves the session, but the
-        // environment's *intent* (the JSON's, merged with the legacy effort and
-        // disable variables) still describes this deployment and rides the
-        // session. Reported through a side channel so the `null` return keeps
-        // meaning "no environment gateway" for every existing caller.
-        noGatewayIntent = mergeThinkingSources(thinkingConfig, {
-            effort: getEnvReasoningEffort(),
-            disableThinking: isThinkingDisabled(),
-        }).intent;
+        // No gateway: a disk-selected provider serves the session. The
+        // environment's *intent* (JSON + legacy variables) still applies and
+        // rides the session; the client reads it through
+        // `noGatewayThinkingIntent`, so the `null` return keeps meaning "no
+        // environment gateway" for every existing caller.
         return null;
     }
 

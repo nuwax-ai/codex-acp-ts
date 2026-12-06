@@ -3081,7 +3081,7 @@ export class CodexAcpServer {
         const current = ModelId.fromString(sessionState.currentModelId);
         if (this.codexAcpClient.deploymentIntent()?.force_off
             && current.effort !== "none"
-            && this.routeAcceptsOff(sessionState, current.model)) {
+            && this.pinAppliesTo(sessionState, current.model)) {
             return ModelId.create(current.model, "none");
         }
         return current;
@@ -3091,7 +3091,13 @@ export class CodexAcpServer {
         // `force_off` pins the session's intent to off; a host's explicit tier is
         // refused by name rather than silently applied on this turn and undone
         // on the next.
-        if (this.codexAcpClient.deploymentIntent()?.force_off && value !== "none") {
+        // Clearing the explicit tier ("vendor default" / the sentinel) is not
+        // turning thinking on; the turn resolver still runs it as off.
+        if (
+            this.codexAcpClient.deploymentIntent()?.force_off
+            && value !== "none"
+            && !isDefaultEffort(value)
+        ) {
             throw new Error(
                 "This deployment pins thinking off (NUWAX_THINKING_CONFIG.force_off = true); "
                 + "the reasoning effort cannot be changed.",
@@ -3152,6 +3158,19 @@ export class CodexAcpServer {
             : this.offOnOtherWiresAllowed(sessionState, model);
     }
 
+    /**
+     * Whether the deployment's pin can be honoured for `model`: everywhere
+     * except a route that *refuses* to be turned off. The "tier list lacks
+     * `none`" heuristic in {@link routeAcceptsOff} is about what the option
+     * list may offer on the other wires — it is not evidence that the wire
+     * cannot carry an off (the Anthropic wire sends `thinking:disabled` for any
+     * model unless the provider says otherwise), so it must not un-pin a
+     * session the deployment pinned.
+     */
+    private pinAppliesTo(sessionState: SessionState, model: string): boolean {
+        return this.offDecision(sessionState, model) !== OffDecision.Refused;
+    }
+
     private offOnOtherWiresAllowed(sessionState: SessionState, targetModelId?: string): boolean {
         // Anthropic / Responses: unchanged rule — the *target* model's tier list
         // says whether `none` is a tier (the current model's, when asked about
@@ -3189,11 +3208,15 @@ export class CodexAcpServer {
 
     private applyModelAndEffort(sessionState: SessionState, model: Model, effort: ReasoningEffort): void {
         // Fork (2026-12-06): the deployment's pin is the last word on what the
-        // session stores — but only where the model can actually be turned
-        // off. On a model that cannot, the caller already fell back to the
-        // model's default tier (the pre-existing behaviour), and the refusal
-        // below speaks when the pin came from the operator's disable switch.
-        if (this.codexAcpClient.deploymentIntent()?.force_off && this.routeAcceptsOff(sessionState, model.id)) {
+        // session stores — on a model-switch the caller may have resolved a
+        // fallback tier because the target cannot take an off (the
+        // pre-existing rule); the pin must not turn that fallback back into
+        // an off the target refuses. It applies when the incoming effort is
+        // already the off or the sentinel (a pinned session changing model),
+        // and the route does not refuse.
+        if (this.codexAcpClient.deploymentIntent()?.force_off
+            && (effort === "none" || isDefaultEffort(effort))
+            && this.pinAppliesTo(sessionState, model.id)) {
             effort = "none";
         }
         // Fork (2026-11-10): turning thinking off on a model that cannot is a
@@ -4339,10 +4362,13 @@ export class CodexAcpServer {
     }
 
     private auxiliaryModelRouting(sessionState: SessionState) {
+        const intent = this.codexAcpClient.deploymentIntent();
         return {
             provider: sessionState.authProvider,
             model: ModelId.fromString(sessionState.currentModelId).model,
             config: this.codexAcpClient.getModelProviderOverrides(sessionState.authProvider),
+            // Fork (2026-12-06): a pinned deployment pins auxiliary threads too.
+            ...(intent !== undefined ? {deploymentIntent: intent} : {}),
         };
     }
 

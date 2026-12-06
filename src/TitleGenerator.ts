@@ -8,9 +8,12 @@ export type AuxiliaryModelRouting = {
     provider: string | null;
     model: string;
     config?: ThreadStartParams["config"];
+    /** The current deployment's thinking intent (fork 2026-12-06); a pinned
+     * deployment pins auxiliary threads too. */
+    deploymentIntent?: {default_effort?: string; force_off?: boolean};
 };
 
-export function snapshotAuxiliaryModelRouting({provider, model, config}: AuxiliaryModelRouting) {
+export function snapshotAuxiliaryModelRouting({provider, model, config, deploymentIntent}: AuxiliaryModelRouting) {
     const usesTitleModel = config === undefined && (provider === null || provider === "openai" ||
         provider === "amazon-bedrock" || provider === "amazon-bedrock-runtime");
     return {
@@ -18,6 +21,7 @@ export function snapshotAuxiliaryModelRouting({provider, model, config}: Auxilia
         model: usesTitleModel ? TITLE_MODEL : model,
         usesTitleModel,
         config: config === undefined ? undefined : structuredClone(config),
+        deploymentIntent,
     };
 }
 
@@ -151,15 +155,21 @@ export class TitleGenerator {
 
         // Capture routing before starting the hidden thread: a model switch
         // while thread/start is in flight must not change this title request.
-        const {modelProvider, model, config} = snapshotAuxiliaryModelRouting(this.getModelRouting());
+        const {modelProvider, model, config, deploymentIntent} = snapshotAuxiliaryModelRouting(this.getModelRouting());
 
         // Ephemeral thread: not persisted to disk, not visible in thread list,
         // but goes through the same auth layer as the main session.
+        // Fork (2026-12-06): an auxiliary thread runs on the same deployment as
+        // the session, so a deployment that pins reasoning off pins it here too —
+        // both on this turn and as the engine-side lock for the thread.
+        const pinned = deploymentIntent?.force_off === true;
         const { thread: epThread } = await this.client.threadStart({
             cwd: this.cwd,
             ephemeral: true,
             modelProvider,
-            ...(config === undefined ? {} : {config}),
+            ...(config === undefined && !pinned
+                ? {}
+                : {config: {...(config ?? {}), ...(pinned ? {model_reasoning_force_off: true} : {})}}),
         });
 
         const turnResult = await this.client.runTurn({
@@ -171,6 +181,7 @@ export class TitleGenerator {
             }],
             outputSchema: TITLE_OUTPUT_SCHEMA,
             model,
+            ...(pinned ? {effort: "none"} : {}),
         });
 
         const title = extractTitle(turnResult.turn);

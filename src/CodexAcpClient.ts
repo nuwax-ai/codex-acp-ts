@@ -15,7 +15,7 @@ import type {
     CodexAppServerClient,
     ElicitationHandler,
 } from "./CodexAppServerClient";
-import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, takeNoGatewayThinkingIntent, isThinkingOffMechanism,
+import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, noGatewayThinkingIntent, isThinkingOffMechanism,
 } from "./CodexEnvConfig";
 import {
     checkThinkingFieldsAgainstWire,
@@ -194,8 +194,6 @@ export class CodexAcpClient {
      * routing). `authStatus` reports only the agent-owned one.
      */
     private gatewayConfigSource: GatewayConfigSource | null;
-    /** The environment's thinking intent when no gateway is active (see `deploymentIntent`). */
-    private noGatewayThinkingIntent: {default_effort?: string; force_off?: boolean} | undefined;
     private authenticationTail = Promise.resolve();
     private pendingAccountUpdated: Promise<AccountUpdatedNotification> | null = null;
     private readonly sessionNotificationQueues = new Map<string, Promise<void>>();
@@ -1458,8 +1456,10 @@ export class CodexAcpClient {
         }
         // No gateway: the environment's intent (JSON + legacy variables, merged
         // by readGatewayConfigFromEnv) describes the disk-selected provider's
-        // deployment and rides the session.
-        const intent = this.noGatewayThinkingIntent ??= (readGatewayConfigFromEnv(), takeNoGatewayThinkingIntent());
+        // deployment and rides the session. Re-read each time: it is a
+        // deployment property, cheap to compute, and caching it would make the
+        // answer depend on when it happened to be first asked for.
+        const intent = noGatewayThinkingIntent();
         return intent && Object.keys(intent).length > 0 ? intent : undefined;
     }
 
@@ -1849,7 +1849,14 @@ export class CodexAcpClient {
                     return model;
                 }
                 const kept = model.supportedReasoningEfforts.filter(option => declared.includes(option.reasoningEffort));
-                return kept.length === model.supportedReasoningEfforts.length ? model : {...model, supportedReasoningEfforts: kept};
+                if (kept.length === model.supportedReasoningEfforts.length) return model;
+                // The default must stay inside the surviving tiers (same rule as
+                // the engine's `effective_default_level`), or "use the model default"
+                // would name a tier the gate refuses.
+                const defaultReasoningEffort = kept.some(option => option.reasoningEffort === model.defaultReasoningEffort)
+                    ? model.defaultReasoningEffort
+                    : kept[0]?.reasoningEffort ?? model.defaultReasoningEffort;
+                return {...model, supportedReasoningEfforts: kept, defaultReasoningEffort};
             });
         if (configured === null || narrowed.some(model => model.id === configured)) {
             return narrowed;

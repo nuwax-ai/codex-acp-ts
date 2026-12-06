@@ -50,5 +50,33 @@
     "high"
    ]
   }
+ },
+ {
+  "note": "force_off with no legacy effort: the intent is off",
+  "json": "{\"force_off\":true}",
+  "legacy": {},
+  "intent": {
+   "default_effort": "none",
+   "force_off": true
+  }
+ },
+ {
+  "note": "force_off against a different legacy effort conflicts (engine reads the effort variable)",
+  "json": "{\"force_off\":true}",
+  "legacy": {
+   "effort": "high"
+  },
+  "conflict": true
+ },
+ {
+  "note": "a legacy effort equal to none with force_off is consistent",
+  "json": "{\"force_off\":true}",
+  "legacy": {
+   "effort": "none"
+  },
+  "intent": {
+   "default_effort": "none",
+   "force_off": true
+  }
  }
 ]

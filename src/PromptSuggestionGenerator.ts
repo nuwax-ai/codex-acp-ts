@@ -97,7 +97,10 @@ export class PromptSuggestionGenerator {
         // `project_doc_max_bytes: 0` is meant to keep AGENTS.md out of the context.
         // The app-server a generation starts on ends it, see `rebindAppServer`.
         const client = this.client;
-        const {modelProvider, model, usesTitleModel, config} = snapshotAuxiliaryModelRouting(this.getModelRouting());
+        const {modelProvider, model, usesTitleModel, config, deploymentIntent} = snapshotAuxiliaryModelRouting(this.getModelRouting());
+        // Fork (2026-12-06): a deployment that pins reasoning off pins this
+        // auxiliary thread too — the turn and the engine-side lock.
+        const pinned = deploymentIntent?.force_off === true;
         const {thread} = await client.threadStart({
             cwd: this.cwd,
             ephemeral: true,
@@ -105,7 +108,7 @@ export class PromptSuggestionGenerator {
             approvalPolicy: "never",
             baseInstructions: BASE_INSTRUCTIONS,
             modelProvider,
-            config: {...config, project_doc_max_bytes: 0},
+            config: {...config, project_doc_max_bytes: 0, ...(pinned ? {model_reasoning_force_off: true} : {})},
         });
         try {
             const result = await client.runTurn({
@@ -117,7 +120,7 @@ export class PromptSuggestionGenerator {
                 }],
                 outputSchema: OUTPUT_SCHEMA,
                 model,
-                ...(usesTitleModel ? {effort: SUGGESTION_EFFORT} : {}),
+                ...(pinned ? {effort: "none"} : usesTitleModel ? {effort: SUGGESTION_EFFORT} : {}),
             });
 
             if (generation !== this.generation) return;

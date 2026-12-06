@@ -162,3 +162,36 @@ describe("TitleGenerator prompt", () => {
         expect(text.endsWith(`User's first message:\n${"a".repeat(3_999)}`)).toBe(true);
     });
 });
+
+// Fork (2026-12-06 review round 2): an auxiliary thread runs on the deployment too;
+// a pinned deployment pins it — the turn carries `none` and the thread config the lock.
+describe("TitleGenerator: a pinned deployment pins the auxiliary thread", () => {
+    function makeClient() {
+        return {
+            threadStart: vi.fn().mockResolvedValue({thread: {id: "ephemeral"}}),
+            runTurn: vi.fn().mockResolvedValue({turn: {items: []}}),
+        };
+    }
+
+    it("passes effort none and the engine-side lock when the deployment pins thinking off", async () => {
+        const client = makeClient();
+        const generator = new TitleGenerator(client as unknown as CodexAppServerClient,
+            "thread-id", "/test/cwd", () => "unset",
+            () => ({provider: "custom-gateway", model: "m", deploymentIntent: {force_off: true}}));
+        await generator.onTurnCompleted("hello world");
+        await vi.waitFor(() => expect(client.threadStart).toHaveBeenCalled());
+        expect(client.threadStart.mock.calls[0]![0].config).toMatchObject({model_reasoning_force_off: true});
+        expect(client.runTurn.mock.calls[0]![0]).toMatchObject({effort: "none"});
+    });
+
+    it("leaves an unpinned deployment's thread alone", async () => {
+        const client = makeClient();
+        const generator = new TitleGenerator(client as unknown as CodexAppServerClient,
+            "thread-id", "/test/cwd", () => "unset",
+            () => ({provider: "custom-gateway", model: "m", deploymentIntent: {default_effort: "high"}}));
+        await generator.onTurnCompleted("hello world");
+        await vi.waitFor(() => expect(client.threadStart).toHaveBeenCalled());
+        expect(client.threadStart.mock.calls[0]![0].config ?? {}).not.toHaveProperty("model_reasoning_force_off");
+        expect(client.runTurn.mock.calls[0]![0]).not.toHaveProperty("effort");
+    });
+});
