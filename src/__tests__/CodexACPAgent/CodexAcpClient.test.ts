@@ -5223,3 +5223,20 @@ describe("providers/set validates against the final bridge (codex review round 4
         expect(provider?.["thinking_off"]).toEqual({m: "chat_template_kwargs"});
     });
 });
+
+describe("pre-checks take the session's workspace (review round 4 follow-up)", () => {
+    it("a caller naming the workspace gets that workspace's answer; one that cannot only sees agreement", async () => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        fixture.getCodexAppServerClient().configRead = (async ({cwd}: {cwd: string}) => ({
+            config: {model_providers: {"disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat", reasoning_can_disable: cwd === "/a"}}},
+        })) as never;
+        await client.effectiveProviderConfig("disk-gw", "/a");
+        await client.effectiveProviderConfig("disk-gw", "/b");
+        // Without a cwd the two answers disagree → unknown.
+        expect(client.offDecision("disk-gw", "m")).toBe("unknown");
+        // With the session's cwd → that workspace's answer.
+        expect(client.offDecision("disk-gw", "m", undefined, "/a")).toBe("unknown");
+        expect(client.offDecision("disk-gw", "m", undefined, "/b")).toBe("refused");
+    });
+});

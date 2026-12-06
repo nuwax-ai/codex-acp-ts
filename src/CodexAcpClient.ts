@@ -1368,8 +1368,13 @@ export class CodexAcpClient {
      * to refuse fails at selection time, naming the knob, instead of at the
      * first request.
      */
-    offDecision(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): OffDecision {
-        const config = this.lookupProviderConfig(provider ?? this.getModelProvider());
+    offDecision(
+        provider: string | null,
+        model: string,
+        diskThinkingOff?: ReadonlySet<string>,
+        cwd?: string,
+    ): OffDecision {
+        const config = this.lookupProviderConfig(provider ?? this.getModelProvider(), cwd);
         const declared = (config ?? undefined) as JsonObject | undefined;
         if (declared === undefined) {
             return diskThinkingOff?.has(model) ? OffDecision.Mechanism : OffDecision.Unknown;
@@ -1389,13 +1394,17 @@ export class CodexAcpClient {
 
     /** The provider's effective definition as far as this client knows without
      * an async read: in-memory, else the cached engine config of a disk provider. */
-    private lookupProviderConfig(provider: string | null): JsonObject | undefined {
+    private lookupProviderConfig(provider: string | null, cwd?: string): JsonObject | undefined {
         const inMemory = this.providerConfig(provider);
         if (inMemory !== undefined) return inMemory;
         if (provider === null) return undefined;
-        // The cache is per (cwd, provider); a synchronous caller has no cwd, so
-        // it sees a cached entry only when every workspace agrees (a different
-        // answer per workspace must not be flattened into one).
+        // The cache is per (cwd, provider). A caller that names the workspace
+        // gets that workspace's answer; one that cannot only sees a cached
+        // entry when every workspace agrees (a different answer per workspace
+        // must not be flattened into one).
+        if (cwd !== undefined) {
+            return this.diskProviderConfigs.get(`${cwd}\u0000${provider}`);
+        }
         const entries = [...this.diskProviderConfigs.entries()]
             .filter(([key]) => key.endsWith(`\u0000${provider}`))
             .map(([, config]) => config);
@@ -1406,8 +1415,8 @@ export class CodexAcpClient {
 
     /** True when the session's route is the rig Chat wire, where the off
      * decision and the off-style map apply at all. */
-    routeIsRigChat(provider: string | null): boolean {
-        const config = this.lookupProviderConfig(provider ?? this.getModelProvider());
+    routeIsRigChat(provider: string | null, cwd?: string): boolean {
+        const config = this.lookupProviderConfig(provider ?? this.getModelProvider(), cwd);
         return config !== undefined && isRigChat(config);
     }
 

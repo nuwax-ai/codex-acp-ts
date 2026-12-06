@@ -3185,7 +3185,7 @@ export class CodexAcpServer {
         // on the rig Chat wire, `NotChat` elsewhere. The server used to
         // short-circuit to `NotChat` first, which hid the refusal on the
         // Anthropic and Responses wires (2026-12-06 review round 3).
-        return this.codexAcpClient.offDecision(sessionState.authProvider, model, sessionState.diskThinkingOff);
+        return this.codexAcpClient.offDecision(sessionState.authProvider, model, sessionState.diskThinkingOff, sessionState.cwd);
     }
 
     /**
