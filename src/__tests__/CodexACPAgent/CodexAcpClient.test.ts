@@ -5141,3 +5141,85 @@ describe("deployment identity: effective bridge (codex review round 3)", () => {
         }
     });
 });
+
+describe("effective provider config cache (codex review round 4)", () => {
+    function clientWithReads(reads: Map<string, unknown>) {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        fixture.getCodexAppServerClient().configRead = (async ({cwd}: {cwd: string}) => {
+            const config = reads.get(cwd);
+            return config === undefined ? {config: {}} : {config};
+        }) as never;
+        return {client, fixture};
+    }
+
+    it("is keyed by workspace: two workspaces sharing a provider id get their own capabilities", async () => {
+        const {client} = clientWithReads(new Map([
+            ["/a", {model_providers: {"disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat", reasoning_can_disable: true}}}],
+            ["/b", {model_providers: {"disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat", reasoning_can_disable: false}}}],
+        ]));
+        expect((await client.effectiveProviderConfig("disk-gw", "/a"))?.["reasoning_can_disable"]).toBe(true);
+        expect((await client.effectiveProviderConfig("disk-gw", "/b"))?.["reasoning_can_disable"]).toBe(false);
+        // A synchronous pre-check must not flatten two different answers into one.
+        expect(client.offDecision("disk-gw", "m")).toBe("unknown");
+    });
+
+    it("is dropped by a config write that reloads, and by a routing change", async () => {
+        let canDisable = true;
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        fixture.getCodexAppServerClient().configRead = (async () => ({
+            config: {model_providers: {"disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat", reasoning_can_disable: canDisable}}},
+        })) as never;
+        (fixture.getCodexAppServerClient() as unknown as {sendRequest: () => Promise<unknown>}).sendRequest = async () => ({});
+        expect((await client.effectiveProviderConfig("disk-gw", "/w"))?.["reasoning_can_disable"]).toBe(true);
+        canDisable = false;
+        // Before the reload: cached.
+        expect((await client.effectiveProviderConfig("disk-gw", "/w"))?.["reasoning_can_disable"]).toBe(true);
+        await fixture.getCodexAppServerClient().configBatchWrite({edits: [], reloadUserConfig: true});
+        // After the reload: re-read.
+        expect((await client.effectiveProviderConfig("disk-gw", "/w"))?.["reasoning_can_disable"]).toBe(false);
+        // A routing change drops it too.
+        client.invalidateProviderConfigCache();
+        expect((await client.effectiveProviderConfig("disk-gw", "/w"))?.["reasoning_can_disable"]).toBe(false);
+    });
+});
+
+describe("providers/set validates against the final bridge (codex review round 4)", () => {
+    it("refuses a rig-only thinking_off when the request names the genai bridge", async () => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        vi.spyOn(client, "refreshGatewayListing").mockResolvedValue(undefined);
+        await expect(client.prepareProvider({
+            providerId: "openai",
+            apiType: "openai",
+            baseUrl: "https://gw.example/v1",
+            headers: {},
+            _meta: {
+                wire_api: "chat",
+                bridge: "genai",
+                thinking: '{"thinking_off":{"m":"chat_template_kwargs"}}',
+            },
+        } as never)).rejects.toThrow(/rig bridge only/);
+    });
+
+    it("accepts the same fields on the rig bridge", async () => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        vi.spyOn(client, "refreshGatewayListing").mockResolvedValue(undefined);
+        await client.prepareProvider({
+            providerId: "openai",
+            apiType: "openai",
+            baseUrl: "https://gw.example/v1",
+            headers: {},
+            _meta: {
+                wire_api: "chat",
+                bridge: "rig",
+                thinking: '{"thinking_off":{"m":"chat_template_kwargs"}}',
+            },
+        } as never).then(prepared => client.setProvider(prepared));
+        const provider = (client.getModelProviderOverrides("custom-gateway") as {model_providers: Record<string, Record<string, unknown>>}).model_providers["custom-gateway"];
+        expect(provider?.["experimental_bridge"]).toBe("rig");
+        expect(provider?.["thinking_off"]).toEqual({m: "chat_template_kwargs"});
+    });
+});

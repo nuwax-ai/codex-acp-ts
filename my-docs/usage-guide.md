@@ -192,6 +192,11 @@ export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels"
   字段因无处附着而**启动报错点名**,应写进该 provider 的表里。
 - **同一模型 ID 可以在不同部署声明不同写法**:JSON 绑定的是"当前部署",不是模型名。
 
+**钉与禁止互相矛盾时拒绝**:部署意图 `force_off=true`(或旧的 `NUWAX_DISABLE_THINKING`)与 provider 的
+`reasoning_can_disable=false` 可以来自不同地方(一个来自环境,一个来自 config.toml)。同一来源的矛盾在
+JSON 解析期报错;跨来源的在回合入口报错并点名两者——绝不静默放行正档位。MiniMax M3.1-Flash 这类已知
+不可关的部署,请在 provider 里明确声明 `reasoning_can_disable = false`。
+
 **档位表是菜单,不是线**:显式 Off 在任何**不拒绝**的路由都可选——Anthropic/Responses 模型即便菜单只有 low/high,
 线上也发 `thinking:disabled`;ACP 侧唯一的拒绝证据是 provider 的 `reasoning_can_disable=false`(每条线都识别,
 含只在 config.toml 里声明的 provider)。网关自己拒绝的 Off 由引擎在首请求上报。
@@ -872,6 +877,7 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 平台报 effort 取值不支持 / 不支持关闭思考 | 什么都不设时请求不带 effort 字段(由模型侧走自身默认)。要固定档位或声明档位,用 `NUWAX_THINKING_CONFIG`(`default_effort` / `reasoning_effort_levels`,见 §1.3):选了表外档位在**请求发出前**报错(点名缺哪个档位),不再被网关静默映射(直连官方端点也可能不校验,实测对 `medium`/`minimal`/`ultra` 一律 200,所以 200 不代表档位被采纳)。显式给的 `default_effort` 不在档位表里,JSON 本身在启动期报错,不代为替换——静默改写比报错更糟 |
 | 宿主的档位选项是空的 / 选档位报 Invalid params | 适配器 ≥1.2.73 起,环境网关的模型也会出现在模型列表里并带上 `reasoning_effort_levels` 声明的档位;旧版本对不在引擎目录里的网关模型不宣传档位。升级适配器,或在 JSON 里声明 `reasoning_effort_levels` |
 | 选了"关思考"但模型仍在思考 / 收到"本轮使用厂商默认"提示 | 当前路由没声明关的写法,引擎省略了开关(不猜),由部署默认决定。Chat 线在 `thinking_off` 里按精确模型 ID 声明写法;Anthropic 线固定发 `thinking:{type:"disabled"}`,网关拒绝的模型用 `reasoning_can_disable:false` 让它请求前拒绝 |
+| `providers/set` 报 "... is implemented by the rig bridge only" | 请求的 `_meta.bridge`(或环境的 `NUWAX_BRIDGE`)是 genai/native,而 `thinking_off` / `thinking_effort_style` 只有 rig 桥实现;字段校验按**最终**的 wire + bridge 进行 |
 | 宿主 `providers/set` 到另一个地址后,档位/写法变了 | 这是设计:另一个地址 = 另一个部署,目标部署没下发就不继承任何旧 thinking 字段或默认值。同一地址的 `providers/set` 会保留 provider 已声明的 thinking 字段 |
 | 改档位报 "This deployment pins thinking off" | 部署下发了 `force_off=true`,会话被钉在关思考;要改档位需改部署配置 |
 | 401 / 鉴权失败 | Key 与基址不属于同一平台或套餐;只设一把 Key,避免串用 |

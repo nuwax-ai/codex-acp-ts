@@ -3090,12 +3090,27 @@ export class CodexAcpServer {
      * the pin is applied, so every entry (config option, legacy `session/set_model`,
      * `turn/start`) cannot disagree: `force_off` wins over any session state.
      */
+    /**
+     * The effort a turn runs with. A deployment that pins reasoning off and a
+     * provider that says it cannot be turned off are a configuration conflict
+     * (they can come from different places — the intent from the environment,
+     * `reasoning_can_disable = false` from config.toml). The turn refuses to
+     * run rather than silently sending the session's positive tier: the pin
+     * would be undone exactly where it was supposed to hold.
+     */
     private effectiveTurnEffort(sessionState: SessionState): ModelId {
         const current = ModelId.fromString(sessionState.currentModelId);
-        if (this.codexAcpClient.deploymentIntent()?.force_off
-            && current.effort !== "none"
-            && this.offAppliesTo(sessionState, current.model)) {
-            return ModelId.create(current.model, "none");
+        if (this.codexAcpClient.deploymentIntent()?.force_off) {
+            if (this.offDecision(sessionState, current.model) === OffDecision.Refused) {
+                throw new Error(
+                    "This deployment pins thinking off (NUWAX_THINKING_CONFIG.force_off or "
+                        + "NUWAX_DISABLE_THINKING), but its provider declares reasoning_can_disable = false: "
+                        + "the two contradict. Unset one of them before running a turn.",
+                );
+            }
+            if (current.effort !== "none") {
+                return ModelId.create(current.model, "none");
+            }
         }
         return current;
     }
@@ -3230,6 +3245,16 @@ export class CodexAcpServer {
             && (effort === "none" || isDefaultEffort(effort))
             && this.offAppliesTo(sessionState, model.id)) {
             effort = "none";
+        }
+        // (review round 4) A pinned deployment and a provider that says the
+        // model cannot be turned off contradict; refuse here too, naming both.
+        if (this.codexAcpClient.deploymentIntent()?.force_off
+            && this.offDecision(sessionState, model.id) === OffDecision.Refused) {
+            throw new Error(
+                "This deployment pins thinking off (NUWAX_THINKING_CONFIG.force_off or "
+                    + "NUWAX_DISABLE_THINKING), but its provider declares reasoning_can_disable = false: "
+                    + "the two contradict. Unset one of them before running a turn.",
+            );
         }
         // Fork (2026-11-10): turning thinking off on a model that cannot is a
         // configuration error, not a request-time surprise. Fail here, where

@@ -2,6 +2,7 @@ import {afterEach, describe, expect, it, vi} from "vitest";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import {createCodexMockTestFixture, createTestModel} from "../acp-test-utils";
 import {AgentMode, MODE_CONFIG_ID} from "../../AgentMode";
+import {readGatewayConfigFromEnv} from "../../CodexEnvConfig";
 import {
     MODEL_CONFIG_ID,
     REASONING_EFFORT_CONFIG_ID,
@@ -814,5 +815,44 @@ describe("model switch keeps the vendor-default sentinel (codex review round 3)"
         const second = await createSession("fast-model[medium]", [fast, other]);
         await second.codexAcpAgent.setSessionConfigOption({sessionId: "session-id", configId: MODEL_CONFIG_ID, value: "high-only"});
         expect(second.codexAcpAgent.getSessionState("session-id").currentModelId).toBe("high-only[high]");
+    });
+});
+
+describe("pin × explicit refusal = configuration conflict (codex review round 4)", () => {
+    const env = {
+        "NUWAX_BASE_URL": "https://gw.example/v1",
+        "NUWAX_WIRE_API": "chat",
+        // The intent (force_off) and the provider's refusal come from different places.
+        "NUWAX_THINKING_CONFIG": '{"force_off":true,"reasoning_effort_levels":["low","high"],"reasoning_can_disable":false}',
+    };
+
+    it("the JSON itself refuses the contradiction at startup", () => {
+        Object.entries(env).forEach(([k, v]) => vi.stubEnv(k, v));
+        try {
+            expect(() => readGatewayConfigFromEnv()).toThrow(/conflicts with reasoning_can_disable = false/);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("a pinned session on a Refused route refuses the turn instead of sending its stored tier", async () => {
+        // Build the contradiction the way a real deployment can: the pin from
+        // the environment, the refusal from a provider definition.
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"force_off":true,"reasoning_effort_levels":["low","high"]}');
+        try {
+            const m = createTestModel({id: "m", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+            const {codexAcpAgent, codexAcpClient} = await createSession("m[high]", [m]);
+            const pid = codexAcpClient.getModelProvider();
+            // The provider definition says the opposite of the pin (as config.toml could).
+            const overrides = codexAcpClient.getModelProviderOverrides(pid) as {model_providers: Record<string, Record<string, unknown>>};
+            overrides.model_providers[pid!]!["reasoning_can_disable"] = false;
+            (codexAcpClient as unknown as {config: {model_providers: Record<string, Record<string, unknown>>}}).config = overrides;
+            const server = codexAcpAgent as unknown as {effectiveTurnEffort: (s: unknown) => {effort: string}};
+            expect(() => server.effectiveTurnEffort(codexAcpAgent.getSessionState("session-id"))).toThrow(/contradict/);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 });

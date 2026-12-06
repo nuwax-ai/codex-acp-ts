@@ -208,6 +208,7 @@ export class CodexAcpClient {
     constructor(codexClient: CodexAppServerClient, codexConfig?: JsonObject, modelProvider?: string) {
         this.codexClient = codexClient;
         this.config = codexConfig ?? {};
+        codexClient.onConfigReloaded = () => this.invalidateProviderConfigCache();
         this.modelProvider = modelProvider ?? null;
         // Fork customization: seed the gateway from env vars (CODEX_BASE_URL …)
         // when deployment-level routing is configured. Treat it as agent-owned
@@ -235,6 +236,10 @@ export class CodexAcpClient {
     adoptRoutingFrom(previous: CodexAcpClient): void {
         this.gatewayConfig = previous.gatewayConfig;
         this.gatewayConfigSource = previous.gatewayConfigSource;
+        // The engine-side provider definitions were read from the previous
+        // app-server; the replacement may serve a different config. Nothing
+        // is carried — they are read again on demand.
+        this.invalidateProviderConfigCache();
     }
 
     private readonly defaultClientInfo: ClientInfo = {
@@ -489,6 +494,7 @@ export class CodexAcpClient {
         const gatewayConfig = buildGatewayConfig(params);
         this.gatewayConfigSource = source;
         this.gatewayConfig = gatewayConfig;
+        this.invalidateProviderConfigCache();
     }
 
     /**
@@ -577,6 +583,7 @@ export class CodexAcpClient {
     setProvider(gatewayConfig: GatewayConfig): void {
         this.gatewayConfigSource = "acpProviders";
         this.gatewayConfig = gatewayConfig;
+        this.invalidateProviderConfigCache();
         logger.log("providers/set applied", {
             providerId: OPENAI_PROVIDER_ID,
             apiType: gatewayApiTypeFromConfig(gatewayConfig),
@@ -1326,12 +1333,24 @@ export class CodexAcpClient {
         if (provider === null || provider === OPENAI_PROVIDER_ID) return undefined;
         const inMemory = this.providerConfig(provider);
         if (inMemory !== undefined) return inMemory;
-        const cached = this.diskProviderConfigs.get(provider);
+        // (2026-12-06 review round 4) The engine's effective config is per
+        // workspace (`config/read` takes a cwd) and changes under a config
+        // write: key the cache by cwd, and let any write or routing change
+        // drop it. A stale answer here would hand one workspace another's
+        // capabilities.
+        const key = `${cwd}\u0000${provider}`;
+        const cached = this.diskProviderConfigs.get(key);
         if (cached !== undefined) return cached;
         const response = await this.codexClient.configRead({cwd, includeLayers: false});
         const config = readProviderConfig(response?.config, provider);
-        if (config !== undefined) this.diskProviderConfigs.set(provider, config);
+        if (config !== undefined) this.diskProviderConfigs.set(key, config);
         return config;
+    }
+
+    /** Forgets every cached engine-side provider definition (a config write,
+     * a reload/recovery, or a routing change invalidates them). */
+    invalidateProviderConfigCache(): void {
+        this.diskProviderConfigs.clear();
     }
 
     /** @deprecated use {@link effectiveProviderConfig}; kept for the resume path's set shape. */
@@ -1373,7 +1392,16 @@ export class CodexAcpClient {
     private lookupProviderConfig(provider: string | null): JsonObject | undefined {
         const inMemory = this.providerConfig(provider);
         if (inMemory !== undefined) return inMemory;
-        return provider === null ? undefined : this.diskProviderConfigs.get(provider);
+        if (provider === null) return undefined;
+        // The cache is per (cwd, provider); a synchronous caller has no cwd, so
+        // it sees a cached entry only when every workspace agrees (a different
+        // answer per workspace must not be flattened into one).
+        const entries = [...this.diskProviderConfigs.entries()]
+            .filter(([key]) => key.endsWith(`\u0000${provider}`))
+            .map(([, config]) => config);
+        if (entries.length === 0) return undefined;
+        const first = JSON.stringify(entries[0]);
+        return entries.every(entry => JSON.stringify(entry) === first) ? entries[0] : undefined;
     }
 
     /** True when the session's route is the rig Chat wire, where the off
@@ -2225,12 +2253,16 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
             thinkingOff: getEnvThinkingOff(),
         }).provider
         : {});
-    checkThinkingFieldsAgainstWire(thinking, wireApi, undefined, NUWAX_THINKING_CONFIG_ENV_VAR);
+    // (review round 4) Resolve the bridge the gateway will carry FIRST, then
+    // check the thinking fields against the real (wire, bridge): a rig-only
+    // `thinking_off` on an explicit `genai` must fail here, not be accepted
+    // and written onto the definition afterwards.
+    const bridge = params.bridge
+        ?? (envDescribesThisGateway ? envGateway?.config.experimental_bridge : undefined);
+    checkThinkingFieldsAgainstWire(thinking, wireApi, bridge ?? "rig", NUWAX_THINKING_CONFIG_ENV_VAR);
     // The bridge belongs to the deployment identity: when this gateway is the
     // environment's own (or names one explicitly), it is carried on the
     // provider definition so a later same-address merge compares it.
-    const bridge = params.bridge
-        ?? (envDescribesThisGateway ? envGateway?.config.experimental_bridge : undefined);
     return {
         modelProvider: CUSTOM_GATEWAY_PROVIDER_ID,
         apiType,
