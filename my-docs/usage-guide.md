@@ -192,6 +192,10 @@ export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels"
   字段因无处附着而**启动报错点名**,应写进该 provider 的表里。
 - **同一模型 ID 可以在不同部署声明不同写法**:JSON 绑定的是"当前部署",不是模型名。
 
+**档位表是菜单,不是线**:显式 Off 在任何**不拒绝**的路由都可选——Anthropic/Responses 模型即便菜单只有 low/high,
+线上也发 `thinking:disabled`;ACP 侧唯一的拒绝证据是 provider 的 `reasoning_can_disable=false`(每条线都识别,
+含只在 config.toml 里声明的 provider)。网关自己拒绝的 Off 由引擎在首请求上报。
+
 **显式关思考时的决策(Chat 线,首条命中即止)**:① `reasoning_can_disable=false` → 请求前拒绝;
 ② `thinking_off` 有该精确模型的条目 → 按声明写;③ `=true` → 落到 ④;④ 其余 → **省略**并发一次
 `reasoningControl` 通知("本轮使用厂商默认")。省略后模型是否仍思考取决于部署的模板默认——
@@ -879,7 +883,7 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 大窗口会话切到小窗口模型后卡住 / 报超窗 | 内置引擎 0.18.30 起由**迁移压缩**自动处理(宿主侧无需任何配置);若仍出现,见第一部分 §1.7 同名行 |
 | 上下文裁剪异常 | 上下文窗口变量未设或与实际不符;输出、文本和图片都占窗口 |
 | bridge 相关报错 | `native` 只能配 Responses;`genai` 只能配 chat/anthropic;单独设 bridge 不设 base URL 会报错 |
-| 宿主发送了 `providers/set` 或显式 `authenticate` | 路由与凭据按优先级**替换**环境网关;thinking 字段按部署处理:同一地址保留 provider 已声明的,另一个地址不继承。想继续用部署环境,不要让宿主主动改登录方式 |
+| 宿主发送了 `providers/set` 或显式 `authenticate` | 路由与凭据按优先级**替换**环境网关;thinking 字段按部署处理:"同一部署"= 同一地址 + 同一 wire + 同一**有效**桥(省略 = rig),同部署保留 provider 已声明的,否则不继承;`_meta.bridge` 可显式指定桥。想继续用部署环境,不要让宿主主动改登录方式 |
 | 日志排查 | 设 `APP_SERVER_LOGS=<目录>`(或 `NUWAX_LOG_DIR=<目录>`)后重试,查 `engine.<日期>.log`(引擎行为,含 tracing 文本)与 `app-server.<日期>.log`(适配器收发字节数)。引擎日志不由 `RUST_LOG` 以外的开关控制;不想要可设 `NUWAX_LOG_ENGINE_STDERR=0`。发出去前先过一遍内容,引擎日志含工作区信息 |
 
 ---

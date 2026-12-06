@@ -5077,3 +5077,67 @@ describe("deployment identity (codex review 2026-12-06)", () => {
         }
     });
 });
+
+// ---- codex review round 3: a provider defined only in config.toml ---------------------
+describe("effective provider config (codex review round 3)", () => {
+    it("recognises a config.toml-only rig Chat provider after one engine read", async () => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        const pid = "disk-gw";
+        // Before the read: nothing is known, so nothing is claimed.
+        expect(client.routeIsRigChat(pid)).toBe(false);
+        fixture.getCodexAppServerClient().configRead = (async () => ({
+            config: {
+                model_providers: {
+                    "disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat", reasoning_can_disable: false, thinking_off: {m: "none"}},
+                },
+            },
+        })) as never;
+        const config = await client.effectiveProviderConfig(pid, "/test/project");
+        expect(config?.["reasoning_can_disable"]).toBe(false);
+        // After the read: the route and its refusal are visible to the pre-checks.
+        expect(client.routeIsRigChat(pid)).toBe(true);
+        expect(client.offDecision(pid, "m")).toBe("refused");
+        expect(client.offDecision(pid, "other")).toBe("refused");
+    });
+
+    it("reads the engine config once per provider", async () => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        let reads = 0;
+        fixture.getCodexAppServerClient().configRead = (async () => {
+            reads += 1;
+            return {config: {model_providers: {"disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat"}}}};
+        }) as never;
+        await client.effectiveProviderConfig("disk-gw", "/test/project");
+        await client.effectiveProviderConfig("disk-gw", "/test/project");
+        expect(reads).toBe(1);
+    });
+});
+
+describe("deployment identity: effective bridge (codex review round 3)", () => {
+    it("sameDeployment treats an omitted bridge as rig, so omitted ≠ genai", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        try {
+            const fixture = createCodexMockTestFixture();
+            const client = fixture.getCodexAcpClient();
+            const init = client.initialize.bind(client);
+            vi.spyOn(client, "initialize").mockImplementation(async (opts) => {
+                await init(opts);
+                (client as unknown as {config: unknown}).config = {
+                    model_providers: {"custom-gateway": {name: "g", base_url: "https://gw.example/v1", wire_api: "chat", thinking_off: {m: "none"}}},
+                    model_provider: "custom-gateway",
+                };
+            });
+            await client.initialize({});
+            (client as unknown as {applyGatewayConfig: (p: unknown, s: string) => void}).applyGatewayConfig(
+                {baseUrl: "https://gw.example/v1", apiType: "openai", headers: {}, wireApi: "chat", bridge: "genai"}, "acpProviders",
+            );
+            const provider = (client.getModelProviderOverrides("custom-gateway") as {model_providers?: Record<string, Record<string, unknown>>}).model_providers?.["custom-gateway"];
+            expect(provider).not.toHaveProperty("thinking_off");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+});

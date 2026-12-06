@@ -194,6 +194,9 @@ export class CodexAcpClient {
      * routing). `authStatus` reports only the agent-owned one.
      */
     private gatewayConfigSource: GatewayConfigSource | null;
+    /** Effective engine config of providers defined only in config.toml, read
+     * once per provider by {@link effectiveProviderConfig}. */
+    private readonly diskProviderConfigs = new Map<string, JsonObject>();
     private authenticationTail = Promise.resolve();
     private pendingAccountUpdated: Promise<AccountUpdatedNotification> | null = null;
     private readonly sessionNotificationQueues = new Map<string, Promise<void>>();
@@ -509,6 +512,7 @@ export class CodexAcpClient {
             baseUrl: request.baseUrl,
             headers: request.headers,
             wireApi: readGatewayWireApi(request._meta),
+            bridge: readGatewayBridge(request._meta),
             thinking: thinking.thinking,
             intent: thinking.intent,
         });
@@ -1309,12 +1313,31 @@ export class CodexAcpClient {
      * carries the field; there is no engine-version gate (2026-12-04: it rejected
      * every source build, which reports `0.0.0`).
      */
-    async readDiskThinkingOff(provider: string | null, cwd: string): Promise<ReadonlySet<string> | undefined> {
-        if (provider === null || provider === OPENAI_PROVIDER_ID || this.providerConfig(provider)) return undefined;
-
+    /**
+     * The effective definition of a provider the engine will use: the in-memory
+     * one (env gateway, `-c`), else — for a provider defined only in config.toml
+     * — the engine's own effective config, read once per provider and cached.
+     * (2026-12-06 review round 3: `routeIsRigChat` and `offDecision` used to
+     * consult only the in-memory definition, so a pure config.toml rig Chat
+     * route never got its Off option and its `reasoning_can_disable = false`
+     * was never seen.)
+     */
+    async effectiveProviderConfig(provider: string | null, cwd: string): Promise<JsonObject | undefined> {
+        if (provider === null || provider === OPENAI_PROVIDER_ID) return undefined;
+        const inMemory = this.providerConfig(provider);
+        if (inMemory !== undefined) return inMemory;
+        const cached = this.diskProviderConfigs.get(provider);
+        if (cached !== undefined) return cached;
         const response = await this.codexClient.configRead({cwd, includeLayers: false});
         const config = readProviderConfig(response?.config, provider);
-        if (!isRigChat(config)) return undefined;
+        if (config !== undefined) this.diskProviderConfigs.set(provider, config);
+        return config;
+    }
+
+    /** @deprecated use {@link effectiveProviderConfig}; kept for the resume path's set shape. */
+    async readDiskThinkingOff(provider: string | null, cwd: string): Promise<ReadonlySet<string> | undefined> {
+        const config = await this.effectiveProviderConfig(provider, cwd);
+        if (config === undefined || !isRigChat(config)) return undefined;
         return new Set(templateThinkingOffModels(config["thinking_off"]));
     }
 
@@ -1327,13 +1350,17 @@ export class CodexAcpClient {
      * first request.
      */
     offDecision(provider: string | null, model: string, diskThinkingOff?: ReadonlySet<string>): OffDecision {
-        const config = this.providerConfig(provider ?? this.getModelProvider());
+        const config = this.lookupProviderConfig(provider ?? this.getModelProvider());
         const declared = (config ?? undefined) as JsonObject | undefined;
         if (declared === undefined) {
             return diskThinkingOff?.has(model) ? OffDecision.Mechanism : OffDecision.Unknown;
         }
-        if (!isRigChat(declared)) return OffDecision.NotChat;
+        // The provider's explicit "cannot be turned off" is a statement about the
+        // deployment, true on every wire: the Chat bridge refuses locally and the
+        // Anthropic typed channel refuses locally, so the adapter names it here
+        // before either is reached. (It used to be read only on the Chat wire.)
         if (declared["reasoning_can_disable"] === false) return OffDecision.Refused;
+        if (!isRigChat(declared)) return OffDecision.NotChat;
         const mechanisms = declared["thinking_off"];
         if (isJsonObject(mechanisms) && isThinkingOffMechanism(mechanisms[model])) {
             return OffDecision.Mechanism;
@@ -1341,10 +1368,18 @@ export class CodexAcpClient {
         return OffDecision.Unknown;
     }
 
+    /** The provider's effective definition as far as this client knows without
+     * an async read: in-memory, else the cached engine config of a disk provider. */
+    private lookupProviderConfig(provider: string | null): JsonObject | undefined {
+        const inMemory = this.providerConfig(provider);
+        if (inMemory !== undefined) return inMemory;
+        return provider === null ? undefined : this.diskProviderConfigs.get(provider);
+    }
+
     /** True when the session's route is the rig Chat wire, where the off
      * decision and the off-style map apply at all. */
     routeIsRigChat(provider: string | null): boolean {
-        const config = this.providerConfig(provider ?? this.getModelProvider());
+        const config = this.lookupProviderConfig(provider ?? this.getModelProvider());
         return config !== undefined && isRigChat(config);
     }
 
@@ -2022,6 +2057,9 @@ type GatewayRoutingParams = {
     /** Thinking fields and intent for the deployment (fork 2026-12-06). */
     thinking?: Partial<ThinkingProviderFields> | undefined;
     intent?: {default_effort?: string; force_off?: boolean} | undefined;
+    /** The bridge this gateway is served by (fork 2026-12-06 review round 3);
+     * `undefined` follows the environment's, else rig. */
+    bridge?: EnvBridge | undefined;
 };
 
 /**
@@ -2029,6 +2067,17 @@ type GatewayRoutingParams = {
  * wire field of its own, so this is how `apiType: "openai"` selects a wire
  * explicitly (`chat` is the default) instead of relying on the default.
  */
+/** `_meta.bridge` / `_meta.experimental_bridge` on `providers/set` (fork 2026-12-06). */
+function readGatewayBridge(meta: acp.SetProviderRequest["_meta"]): EnvBridge | undefined {
+    const raw = meta?.["bridge"] ?? meta?.["experimental_bridge"];
+    if (raw === undefined || raw === null) return undefined;
+    if (raw === "rig" || raw === "native" || raw === "genai") return raw;
+    throw RequestError.invalidParams(
+        {bridge: raw},
+        `Unsupported bridge ${JSON.stringify(raw)}; supported: rig, native, genai`,
+    );
+}
+
 function readGatewayWireApi(meta: acp.SetProviderRequest["_meta"]): WireApi | undefined {
     const raw = meta?.["wire_api"] ?? meta?.["wireApi"];
     if (raw === undefined || raw === null) return undefined;
@@ -2168,7 +2217,7 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
     const envDescribesThisGateway = envDescribes(envGateway, {
         baseUrl: params.baseUrl,
         wireApi,
-        bridge: undefined,
+        bridge: params.bridge,
     });
     const thinking = params.thinking ?? (envDescribesThisGateway
         ? mergeThinkingSources(getEnvThinkingConfig(), {
@@ -2177,6 +2226,11 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
         }).provider
         : {});
     checkThinkingFieldsAgainstWire(thinking, wireApi, undefined, NUWAX_THINKING_CONFIG_ENV_VAR);
+    // The bridge belongs to the deployment identity: when this gateway is the
+    // environment's own (or names one explicitly), it is carried on the
+    // provider definition so a later same-address merge compares it.
+    const bridge = params.bridge
+        ?? (envDescribesThisGateway ? envGateway?.config.experimental_bridge : undefined);
     return {
         modelProvider: CUSTOM_GATEWAY_PROVIDER_ID,
         apiType,
@@ -2186,6 +2240,7 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
             http_headers: headers,
             wire_api: wireApi,
             ...thinking,
+            ...(bridge === undefined ? {} : {experimental_bridge: bridge}),
         },
         ...(params.intent
             ? {intent: params.intent}
@@ -2339,9 +2394,12 @@ function sameDeployment(a: JsonObject, b: JsonObject): boolean {
     if (a["base_url"] !== b["base_url"] || a["wire_api"] !== b["wire_api"]) {
         return false;
     }
-    const bridgeA = a["experimental_bridge"];
-    const bridgeB = b["experimental_bridge"];
-    return !(bridgeA !== undefined && bridgeB !== undefined && bridgeA !== bridgeB);
+    // Compare the EFFECTIVE bridge: an omitted bridge means rig, so an omitted
+    // one and an explicit `genai` are different deployments (the old rule only
+    // compared when both named one, letting a Chat provider's `thinking_off`
+    // leak onto a genai target at the same address). Same rule as `envDescribes`.
+    const effectiveBridge = (value: unknown) => (value === undefined ? "rig" : String(value));
+    return effectiveBridge(a["experimental_bridge"]) === effectiveBridge(b["experimental_bridge"]);
 }
 
 /** Whether the environment gateway describes the deployment a request names. */

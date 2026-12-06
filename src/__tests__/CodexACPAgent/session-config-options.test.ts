@@ -441,7 +441,10 @@ describe("Session config options", () => {
         expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("slow-model[none]");
     });
 
-    it("falls back to the model default when the route declares no mechanism", async () => {
+    it("carries an explicit off across a model switch when nothing refuses it (review round 3)", async () => {
+        // The tier list is the menu, not the wire: switching onto a model whose
+        // menu lists no `none` keeps the session's off (the wire can send
+        // `thinking: disabled`); only `reasoning_can_disable = false` refuses.
         const {fast, slow} = buildModels();
         const {codexAcpAgent} = await createSession("fast-model[none]", [fast, slow]);
         vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
@@ -452,7 +455,7 @@ describe("Session config options", () => {
             value: "slow-model",
         });
 
-        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("slow-model[low]");
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("slow-model[none]");
     });
 
     it("accepts an explicit none effort on a route with a declared mechanism only", async () => {
@@ -550,16 +553,22 @@ describe("Session config options", () => {
         expect(sendPrompt.mock.calls[0]?.[2]).toMatchObject({model: "qwen4-35b-a3b", effort: "none"});
     });
 
-    it("still refuses none without a declared mechanism", async () => {
+    it("accepts an explicit off through the legacy entry on a non-refusing route (review round 3)", async () => {
+        // No gateway, no declared mechanism: the route does not REFUSE, so the
+        // legacy entry stores the off and the engine decides the encoding (a
+        // vendor-default fallback with a notice when nothing is declared).
+        // The legacy DISABLE_THINKING switch is now merged into the
+        // environment's intent and pins the session, so it cannot be refused.
         const {fast} = buildModels();
         const {codexAcpAgent, codexAcpClient} = await createSession("fast-model[medium]", [fast]);
         vi.stubEnv("NUWAX_DISABLE_THINKING", "true");
         vi.spyOn(codexAcpClient, "fetchAvailableModels").mockResolvedValue([fast]);
 
-        await expect(codexAcpAgent.unstable_setSessionModel({
+        await codexAcpAgent.unstable_setSessionModel({
             sessionId: "session-id",
             modelId: "fast-model[none]",
-        })).rejects.toThrow(/Unsupported reasoning effort/);
+        });
+        expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("fast-model[none]");
     });
 
     it("refreshes the cached model list when unstable_setSessionModel picks a freshly fetched model", async () => {
@@ -639,18 +648,50 @@ describe("explicit Off across wires (plan §2.0)", () => {
     const lowEffort2 = {reasoningEffort: "low", description: "Fast"};
     const highEffort2 = {reasoningEffort: "high", description: "Thorough"};
 
-    it("non-Chat wire: a model whose tier list has no `none` still refuses DISABLE_THINKING at selection (baseline rule)", async () => {
+    it("non-Chat wire: an explicit Off is selectable (the wire sends thinking:disabled); the tier list is only the menu (review round 3)", async () => {
         vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
         vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/anthropic");
-        vi.stubEnv("NUWAX_DISABLE_THINKING", "1");
-        const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "high"});
-        const {codexAcpAgent} = await createSession("GLM-5.3-Flash[high]", [glm]);
-        // Baseline: the effort list has no `none`, so the selection is invalid
-        // params (the "always thinks" wording is the DISABLE_THINKING apply
-        // path, exercised by the model-switch tests below).
-        await expect(codexAcpAgent.setSessionConfigOption({
-            sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "none",
-        })).rejects.toThrow();
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"default_effort":"low","reasoning_effort_levels":["low","high"]}');
+        try {
+            const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "high"});
+            const {codexAcpAgent} = await createSession("GLM-5.3-Flash[low]", [glm]);
+            await codexAcpAgent.setSessionConfigOption({
+                sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "none",
+            });
+            expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("GLM-5.3-Flash[none]");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("a pinned session on an Anthropic model whose menu lists only low/high is NOT refused (review round 3)", async () => {
+        vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/anthropic");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"force_off":true,"reasoning_effort_levels":["low","high"]}');
+        try {
+            const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "high"});
+            const {codexAcpAgent} = await createSession("GLM-5.3-Flash[none]", [glm]);
+            // Selecting the model again under the pin must not throw "always thinks".
+            await codexAcpAgent.setSessionConfigOption({sessionId: "session-id", configId: MODEL_CONFIG_ID, value: "GLM-5.3-Flash"});
+            expect(codexAcpAgent.getSessionState("session-id").currentModelId).toBe("GLM-5.3-Flash[none]");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("reasoning_can_disable=false refuses an Off on the Anthropic wire too (review round 3)", async () => {
+        vi.stubEnv("NUWAX_API_PROTOCOL", "anthropic");
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/anthropic");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"reasoning_can_disable":false,"reasoning_effort_levels":["low","high"]}');
+        try {
+            const glm = createTestModel({id: "GLM-5.3-Flash", supportedReasoningEfforts: [lowEffort2, highEffort2], defaultReasoningEffort: "high"});
+            const {codexAcpAgent} = await createSession("GLM-5.3-Flash[high]", [glm]);
+            await expect(codexAcpAgent.setSessionConfigOption({
+                sessionId: "session-id", configId: REASONING_EFFORT_CONFIG_ID, value: "none",
+            })).rejects.toThrow(/reasoning_can_disable = false/);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("non-Chat wire: switching onto a model without `none` falls to that model's default tier (baseline behaviour)", async () => {
@@ -753,5 +794,25 @@ describe("force_off: the sentinel stays selectable (review round 2)", () => {
         } finally {
             vi.unstubAllEnvs();
         }
+    });
+});
+
+describe("model switch keeps the vendor-default sentinel (codex review round 3)", () => {
+    it("a session that never chose a tier stays on the sentinel after switching to a low-only model", async () => {
+        const {fast, slow} = buildModels();
+        const {codexAcpAgent} = await createSession("fast-model[default]", [fast, slow]);
+        const state = codexAcpAgent.getSessionState("session-id");
+        expect(state.clearReasoningEffort).toBeFalsy();
+        await codexAcpAgent.setSessionConfigOption({
+            sessionId: "session-id", configId: MODEL_CONFIG_ID, value: "slow-model",
+        });
+        const after = codexAcpAgent.getSessionState("session-id");
+        expect(after.currentModelId).toBe("slow-model[default]");
+        expect(after.clearReasoningEffort).toBe(true);
+        // An explicit tier the target does not take still falls to the target's default.
+        const other = createTestModel({id: "high-only", supportedReasoningEfforts: [highEffort], defaultReasoningEffort: "high"});
+        const second = await createSession("fast-model[medium]", [fast, other]);
+        await second.codexAcpAgent.setSessionConfigOption({sessionId: "session-id", configId: MODEL_CONFIG_ID, value: "high-only"});
+        expect(second.codexAcpAgent.getSessionState("session-id").currentModelId).toBe("high-only[high]");
     });
 });

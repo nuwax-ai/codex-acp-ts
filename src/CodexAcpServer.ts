@@ -3063,12 +3063,25 @@ export class CodexAcpServer {
         // Fork (2026-12-04): a route that declares its own off mechanism keeps
         // an explicit off intent across a model switch. Falling back to the
         // default tier here used to re-enable thinking silently.
-        const effort = (currentEffort === "none" && this.routeAcceptsOff(sessionState, model.id))
-            || (isDefaultEffort(currentEffort) && sessionState.clearReasoningEffort)
+        // Fork (2026-12-06 review round 3): a session that never chose a tier
+        // (`default` with `clearReasoningEffort`) stays on the vendor default
+        // after the switch too. Substituting the target's (possibly narrowed)
+        // default turned "no explicit tier" into an explicit one on the wire.
+        // Fork (2026-12-06 review round 3): a session on the no-explicit-tier
+        // sentinel (`default`) stays on the vendor default after the switch,
+        // whether or not it got there by an explicit "vendor default" choice.
+        // The old `?? model.defaultReasoningEffort` turned the sentinel into
+        // the target's (possibly narrowed) default tier — an explicit tier on
+        // the wire the user never asked for. An explicit tier the target does
+        // not take still falls to the target's default, as before.
+        const effort = currentEffort === "none" && this.offAppliesTo(sessionState, model.id)
             ? currentEffort
-            : findSupportedEffort(model.supportedReasoningEfforts, currentEffort)
-                ?? model.defaultReasoningEffort;
+            : isDefaultEffort(currentEffort)
+                ? currentEffort
+                : findSupportedEffort(model.supportedReasoningEfforts, currentEffort)
+                    ?? model.defaultReasoningEffort;
         this.applyModelAndEffort(sessionState, model, effort);
+        if (isDefaultEffort(effort)) sessionState.clearReasoningEffort = true;
     }
 
     /**
@@ -3081,7 +3094,7 @@ export class CodexAcpServer {
         const current = ModelId.fromString(sessionState.currentModelId);
         if (this.codexAcpClient.deploymentIntent()?.force_off
             && current.effort !== "none"
-            && this.pinAppliesTo(sessionState, current.model)) {
+            && this.offAppliesTo(sessionState, current.model)) {
             return ModelId.create(current.model, "none");
         }
         return current;
@@ -3116,13 +3129,21 @@ export class CodexAcpServer {
             sessionState.clearReasoningEffort = true;
             return;
         }
-        // Fork (2026-12-04): an explicit off intent is legal on a route that
-        // declares its own mechanism even though its tier list has no `none`.
-        if (value === "none" && this.offDecision(sessionState, model) !== OffDecision.NotChat) {
-            // The rig Chat wire takes an off on any route that is not known to
-            // refuse it; the engine resolves the encoding (mechanism, verified
-            // `none`, or vendor default with a notice). A refusal surfaces on
-            // the first request, naming the knob, exactly as the engine words it.
+        // Fork (2026-12-04; every wire since the 2026-12-06 review round 3):
+        // an explicit off intent is legal on any route that is not KNOWN to
+        // refuse it. The tier list is the menu, not the wire — the Anthropic
+        // wire sends `thinking: disabled` for a model that advertises only
+        // low/high. The engine resolves the encoding (declared mechanism,
+        // `thinking: disabled`, or vendor default with a notice); the only
+        // adapter-side refusal is the provider's `reasoning_can_disable = false`.
+        if (value === "none") {
+            const decision = this.offDecision(sessionState, model);
+            if (decision === OffDecision.Refused) {
+                throw new Error(
+                    `Reasoning cannot be turned off on this route: model \`${model}\` has reasoning_can_disable = false. `
+                        + "Unset it, or pick a model that supports disabling thinking.",
+                );
+            }
             sessionState.currentModelId = ModelId.create(model, "none").toString();
             sessionState.clearReasoningEffort = false;
             return;
@@ -3144,41 +3165,29 @@ export class CodexAcpServer {
      * a `Refused` is also refused by the engine.
      */
     private offDecision(sessionState: SessionState, model: string): OffDecision {
-        if (!this.codexAcpClient.routeIsRigChat(sessionState.authProvider)) {
-            return OffDecision.NotChat;
-        }
+        // The client classifies: `Refused` (the provider's explicit
+        // `reasoning_can_disable = false`) on every wire, `Mechanism`/`Unknown`
+        // on the rig Chat wire, `NotChat` elsewhere. The server used to
+        // short-circuit to `NotChat` first, which hid the refusal on the
+        // Anthropic and Responses wires (2026-12-06 review round 3).
         return this.codexAcpClient.offDecision(sessionState.authProvider, model, sessionState.diskThinkingOff);
     }
 
-    /** Whether an explicit off is a legal selection on this route. */
-    private routeAcceptsOff(sessionState: SessionState, model: string): boolean {
-        const decision = this.offDecision(sessionState, model);
-        return decision !== OffDecision.Refused && decision !== OffDecision.NotChat
-            ? decision === OffDecision.Mechanism || decision === OffDecision.Unknown
-            : this.offOnOtherWiresAllowed(sessionState, model);
-    }
-
     /**
-     * Whether the deployment's pin can be honoured for `model`: everywhere
-     * except a route that *refuses* to be turned off. The "tier list lacks
-     * `none`" heuristic in {@link routeAcceptsOff} is about what the option
-     * list may offer on the other wires — it is not evidence that the wire
-     * cannot carry an off (the Anthropic wire sends `thinking:disabled` for any
-     * model unless the provider says otherwise), so it must not un-pin a
-     * session the deployment pinned.
+     * Whether an off intent (the deployment's pin, or a session's explicit off
+     * carried across a model switch) applies to `model` on this route:
+     * everywhere except a route that *refuses* to be turned off. The tier
+     * list is the menu, not the wire — an Anthropic/Responses model that
+     * advertises only low/high still takes `thinking: disabled`; the one piece
+     * of adapter-side evidence that an off is impossible is the provider's
+     * explicit `reasoning_can_disable = false`, which `offDecision` reports as
+     * `Refused` on every wire. An off the gateway itself rejects surfaces from
+     * the engine on the first request.
+     * (2026-12-06 review round 3: the "tier list lacks `none`" heuristic that
+     * used to live here contradicted this rule and is gone.)
      */
-    private pinAppliesTo(sessionState: SessionState, model: string): boolean {
+    private offAppliesTo(sessionState: SessionState, model: string): boolean {
         return this.offDecision(sessionState, model) !== OffDecision.Refused;
-    }
-
-    private offOnOtherWiresAllowed(sessionState: SessionState, targetModelId?: string): boolean {
-        // Anthropic / Responses: unchanged rule — the *target* model's tier list
-        // says whether `none` is a tier (the current model's, when asked about
-        // the session as it stands). Reading the current model's list for a
-        // model switch kept the off intent onto a target that cannot take it.
-        const modelId = ModelId.fromString(targetModelId ?? sessionState.currentModelId).model;
-        const model = sessionState.availableModels.find(m => m.id === modelId);
-        return model?.supportedReasoningEfforts.some(option => option.reasoningEffort === "none") ?? false;
     }
 
     /**
@@ -3187,6 +3196,9 @@ export class CodexAcpServer {
      */
     private async applyResumedModels(sessionState: SessionState, client: CodexAcpClient, resumed: SessionMetadata): Promise<void> {
         const provider = resumed.modelProvider ?? sessionState.authProvider;
+        // Prime the effective-provider cache so a provider defined only in
+        // config.toml is recognised as a rig Chat route / refusal source.
+        await client.effectiveProviderConfig(provider, sessionState.cwd);
         const diskThinkingOff = await client.readDiskThinkingOff(provider, sessionState.cwd);
         await this.updateSessionConfig(sessionState, () => {
             const {model, effort} = ModelId.fromString(sessionState.currentModelId);
@@ -3216,7 +3228,7 @@ export class CodexAcpServer {
         // and the route does not refuse.
         if (this.codexAcpClient.deploymentIntent()?.force_off
             && (effort === "none" || isDefaultEffort(effort))
-            && this.pinAppliesTo(sessionState, model.id)) {
+            && this.offAppliesTo(sessionState, model.id)) {
             effort = "none";
         }
         // Fork (2026-11-10): turning thinking off on a model that cannot is a
@@ -3237,21 +3249,14 @@ export class CodexAcpServer {
                         + "Unset it, or pick a model that supports disabling thinking.",
                 );
             }
-            // The deployment's pin — `force_off`, or the legacy
-            // NUWAX_DISABLE_THINKING merged into the environment's intent — is
-            // the one source; the raw variable is not read here any more.
-            if (decision === OffDecision.NotChat
-                && this.codexAcpClient.deploymentIntent()?.force_off === true
-                && model.supportedReasoningEfforts.length > 0
-                && !model.supportedReasoningEfforts.some(option => option.reasoningEffort === "none")) {
-                throw new Error(
-                    "Thinking is pinned off for this deployment "
-                        + "(NUWAX_THINKING_CONFIG.force_off or NUWAX_DISABLE_THINKING), "
-                        + `but model \`${model.id}\` always thinks and cannot turn it off `
-                        + `(it takes ${model.supportedReasoningEfforts.map(option => option.reasoningEffort).join(", ")}). `
-                        + "Unset it, or pick a model that supports disabling thinking.",
-                );
-            }
+            // (2026-12-06 review round 3) The tier list is the MENU, not the
+            // wire: an Anthropic/Responses model that advertises only low/high
+            // can still be sent `thinking: disabled`. The only adapter-side
+            // evidence that an off is impossible is the provider's explicit
+            // `reasoning_can_disable = false`, which `Refused` above already
+            // names. The old "tier list lacks `none` ⇒ always thinks" refusal
+            // contradicted `offAppliesTo` and is gone; an off the gateway
+            // itself rejects surfaces from the engine on the first request.
         }
         sessionState.currentModelId = ModelId.fromComponents(model, effort).toString();
         if (!isDefaultEffort(effort)) sessionState.clearReasoningEffort = false;
