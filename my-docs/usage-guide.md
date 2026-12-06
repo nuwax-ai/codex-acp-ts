@@ -31,7 +31,7 @@ ACP 宿主 ──stdio──> nuwax-harness-acp-ts 适配器 ──JSON-RPC─�
 
    | 想知道的事 | 变量 | 不设时的行为 |
    | --- | --- | --- |
-   | 模型按哪档"思考"跑 | `NUWAX_MODEL_REASONING_EFFORT` / `NUWAX_REASONING_EFFORT_LEVELS` | 不发档位字段,由平台默认执行(适配器兜底见 §2.3) |
+   | 模型按哪档"思考"跑、怎么关 | `NUWAX_THINKING_CONFIG`(推荐,一个 JSON 说清;旧的 `NUWAX_MODEL_REASONING_EFFORT` / `NUWAX_REASONING_EFFORT_LEVELS` / `NUWAX_DISABLE_THINKING` / `NUWAX_THINKING_OFF_STYLE` 仍可用) | 不发档位字段,由平台默认执行;显式关思考但没声明写法时**省略**并提示"本轮使用厂商默认"(见 §1.3「思考行为」) |
    | MCP 工具是否首轮全量直出 | `NUWAX_TOOL_SEARCH` | 默认懒加载(`tool_search`),自托管网关常需设为 `false` |
    | 图片占多少请求体 | `NUWAX_IMAGE_MAX_BYTES` / `NUWAX_REQUEST_IMAGE_MAX_BYTES`;工具输出另有 `NUWAX_IMAGE_ENTRY_*`(§1.3) | 单图按线路(2 MiB 或不限),整请求 20 MiB;工具输出入口 8 张 / 16 MiB / 24 MiB |
 
@@ -47,6 +47,11 @@ ACP 宿主 ──stdio──> nuwax-harness-acp-ts 适配器 ──JSON-RPC─�
 不设 effort 时不再被网关静默映射)。更早的版本会缺本指南里的部分变量或行为不同
 (例如引擎 `0.18.41` 的沙箱默认仍不放行出站网络,CLI 里跑 curl 会弹提权)。
 已装旧版先升级:`npm install -g <包名>@latest`。
+
+**思考行为(`NUWAX_THINKING_CONFIG`、`thinking_effort_style`、关思考的省略回退与
+"本轮使用厂商默认"提示)需要引擎 ≥0.18.86 且适配器 ≥1.2.73**;发布前的版本里请继续
+用旧的单用途变量(`NUWAX_MODEL_REASONING_EFFORT` / `NUWAX_REASONING_EFFORT_LEVELS` /
+`NUWAX_DISABLE_THINKING`),行为见各表的"旧变量"行。
 
 ---
 
@@ -78,10 +83,11 @@ export NUWAX_WIRE_API='chat'                               # chat / responses / 
 export NUWAX_MODEL='your-model-id'                         # 平台的模型 ID
 export NUWAX_API_KEY='<YOUR_API_KEY>'
 
-# 建议再显式指定推理力度:不设则不发档位字段,由平台按自家默认执行,
-# 不一定是你要的档位
-export NUWAX_MODEL_REASONING_EFFORT='high'                 # none|minimal|low|medium|high|xhigh|max|ultra
-# 不需要模型思考:NUWAX_MODEL_REASONING_EFFORT=none
+# 思考行为建议用一个 JSON 说清(档位、怎么关、怎么写;详见 §1.3「思考行为」):
+export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels":["low","high"]}'
+# 不需要模型思考:default_effort 改成 "none",Chat 线再按部署声明关的写法,如
+#   '{"default_effort":"none","thinking_off":{"your-model-id":"chat_template_kwargs"}}'
+# 旧的 NUWAX_MODEL_REASONING_EFFORT=high 仍可用,与 JSON 按字段合并
 
 nuwax-harness exec '请只回复:OK'     # 收到 OK 即全链路正常
 ```
@@ -139,14 +145,72 @@ provider 的模型",不会切端点。
 | 变量 | 说明 |
 | --- | --- |
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 可选:模型真实上下文窗口(token)。非目录模型建议显式给,压缩阈值由它派生 |
-| `NUWAX_MODEL_REASONING_EFFORT` | 推理力度:`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` 等;不设则不发档位字段、由平台默认执行(ACP 侧另有 `NUWAX_DISABLE_THINKING`,见 §2.3) |
-| `NUWAX_REASONING_EFFORT_LEVELS` | 可选:逗号分隔的档位表,声明该网关模型**真实接受**的档位(如 GLM-5.3-Flash 是 `low,high,max`)。常用档位词是 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra`;`none` / `off` 不是档位,写进去会报错(引擎判定:这两个词描述的是"能否关思考"这一独立轴,不是档位)。声明后,选了表里没有的档位、或关思考,都会在**请求发出前**报错(指出缺哪个档位),而不是被网关静默映射成别的档位——直连官方端点也可能不校验(实测对 `medium`/`minimal`/`ultra` 一律返回 200),所以 200 不代表档位被采纳。不设则保持宽松、不校验 |
-| `NUWAX_THINKING_CONFIG` | **推荐（2026-12-06）**。一个 JSON 对象描述当前部署的思考行为：`default_effort`（`"vendor_default"` / `"none"` / 档位）、`force_off`、`reasoning_effort_levels`、`reasoning_can_disable`、`thinking_off`（Chat 线）、`thinking_effort_style`（Anthropic 线）。与下面的单用途变量**按字段合并**：解析后相同视为一致，不同则点名两边报错。意图字段（`default_effort` / `force_off`）走会话——用户显式选的档位优先，`force_off` 把它钉在关；provider 字段落到环境网关的 provider 定义。未知字段、`null`、类型错、空白 id、非法词、跨字段冲突都在启动时报错并点名变量与路径。不按端点或模型名推断。 |
-| `NUWAX_THINKING_OFF_STYLE` | 可选。按精确模型 ID 声明 rig Chat 线的关闭写法：`chat_template_kwargs`（vLLM/sgl
+| `NUWAX_THINKING_CONFIG` | **推荐**:思考行为(默认档位、允许档位、能否关、关与正档位的写法),见下节 |
 
-`NUWAX_REASONING_EFFORT_LEVELS` 必须能附着到一个 provider:随网关启动组使用,或配合
-`-c model_provider=<id>`。纯 config.toml 选 provider 时**不要用**这个环境变量
-(会报错指路),直接把档位写进该 provider 表的 `reasoning_effort_levels` 字段(见 §1.5)。
+#### 思考行为(推荐:一个 JSON 说清)
+
+**`NUWAX_THINKING_CONFIG`**(2026-12-06 起,引擎 ≥0.18.86 / 适配器 ≥1.2.73)——一个 JSON 对象
+描述**当前部署**的思考行为。平台按部署保存,下发时序列化成一个字符串放进 agent 的 env:
+
+```bash
+# 例 1:Qwen4 自建 vLLM(Chat 线)。默认关;关的写法是模板开关;允许档位 low/high
+export NUWAX_THINKING_CONFIG='{"default_effort":"none","reasoning_effort_levels":["low","high"],"thinking_off":{"qwen4-35b-a3b":"chat_template_kwargs"}}'
+
+# 例 2:MiMo 的 Anthropic 部署。默认 high;档位要和 thinking:adaptive 一起发才生效
+export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels":["low","high"],"thinking_effort_style":"adaptive"}'
+```
+
+| 字段 | 取值 | 作用 |
+| --- | --- | --- |
+| `default_effort` | `"vendor_default"` / `"none"` / 档位词(`low` `medium` `high` …) | 会话没有用户选择时用哪档。`vendor_default` = 不设显式档位。用户在宿主里选的档位**优先**于它 |
+| `force_off` | `true` / `false`(默认 `false`) | 把会话**钉**在关思考:宿主不能再改选其它档位(改选会被拒绝并点名此字段)。它钉的是"关"的**意图**;没声明写法时仍可能回退厂商默认,界面会提示 |
+| `reasoning_effort_levels` | 档位数组,如 `["low","high"]` | 允许哪些档位(rig Chat / Anthropic 线)。**只校验,不选**:选了表外档位在**请求发出前**报错;声明后宿主的档位选项就是这张表 |
+| `reasoning_can_disable` | `true` / `false` | `false` = 显式关思考在请求前被拒(须同时给 `reasoning_effort_levels`);`true` = 只说能关、不指明写法,关思考仍按下面的决策走(没声明 `thinking_off` 就是省略 + 提示) |
+| `thinking_off` | `{"<精确模型ID>":"chat_template_kwargs"}` 或 `{"<精确模型ID>":"none"}` | **仅 Chat 线**。关思考怎么写:模板开关(`chat_template_kwargs.enable_thinking=false`,vLLM/sglang/Qwen 模板)或 OpenAI 写法(`reasoning_effort:"none"`) |
+| `thinking_effort_style` | `"adaptive"` / `"output_config"` | **仅 Anthropic 线**。正档位怎么写:`adaptive` = `thinking:adaptive` + `output_config.effort`(MiMo、MiniMax 实测只认这种);`output_config` = 只发 `output_config.effort`(GLM-5.3 实测只认这种;不设时的默认) |
+
+**规则**
+
+- **不按端点或模型名推断**:同一个 `qwen3.8-27b`,换一台 vLLM/SGLang 部署,关的写法可能就不同
+  (取决于模板与启动参数)。写哪种,用抓包或 `/tokenize` 探测后**显式声明**。
+- **意图字段走会话,provider 字段落网关定义**:`default_effort` / `force_off` 不写进 provider;
+  其余四个字段等价于 config.toml 里该 provider 的同名字段。
+- **与旧变量按字段合并**:`NUWAX_MODEL_REASONING_EFFORT` → `default_effort`、
+  `NUWAX_DISABLE_THINKING` → `force_off`、`NUWAX_REASONING_EFFORT_LEVELS` → `reasoning_effort_levels`、
+  `NUWAX_THINKING_OFF_STYLE`(含旧名 `NUWAX_THINKING_OFF`)→ `thinking_off`。同一字段两边
+  都设:解析后相同视为一致,不同则**启动报错点名两边**。不同字段可并存。
+- **校验全部在启动期**,错误带路径:未知字段、`null`、类型错、空档位表、模型 ID 前后空白、
+  非法词、跨字段冲突(`reasoning_can_disable=false` 与 `force_off` / `default_effort=none` /
+  非空 `thinking_off` 冲突,且仍需档位表;`force_off` 与正档位 `default_effort` 冲突)。
+  例:`Invalid NUWAX_THINKING_CONFIG.thinking_off["m"]: expected "chat_template_kwargs" or "none"`。
+- **wire 不匹配在启动期报错**:`thinking_off` 只认 Chat 线,`thinking_effort_style` 只认 Anthropic 线,
+  配错线直接点名变量。
+- **换部署不继承**:provider 字段与 `default_effort` / `force_off` 只作用于 JSON 所描述的那个
+  部署;宿主切到另一个地址(另一个 base URL)时,目标部署没下发就不带任何旧值。
+- **同一模型 ID 可以在不同部署声明不同写法**:JSON 绑定的是"当前部署",不是模型名。
+
+**显式关思考时的决策(Chat 线,首条命中即止)**:① `reasoning_can_disable=false` → 请求前拒绝;
+② `thinking_off` 有该精确模型的条目 → 按声明写;③ `=true` → 落到 ④;④ 其余 → **省略**并发一次
+`reasoningControl` 通知("本轮使用厂商默认")。省略后模型是否仍思考取决于部署的模板默认——
+所以"关不掉"时不要猜写法,去探测后声明。
+
+**ACP 宿主里怎么用**:与 CLI 同一个 JSON、同一套校验,放进宿主 agent 的 env 即可。宿主会在
+`session/new` 的 `reasoning_effort` 选项里看到 `reasoning_effort_levels` 声明的档位,用户选档
+优先于 `default_effort`,`force_off=true` 时改选被拒。`providers/set` 也可用 `_meta.thinking`
+携带同一对象。详见第二部分 §2.3。
+
+#### 旧的单用途变量(仍可用,建议迁到上面的 JSON)
+
+| 变量 | 说明 |
+| --- | --- |
+| `NUWAX_MODEL_REASONING_EFFORT` | 推理力度:`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` 等;不设则不发档位字段、由平台默认执行。等价于 JSON 的 `default_effort`(ACP 侧关思考另有 `NUWAX_DISABLE_THINKING`) |
+| `NUWAX_REASONING_EFFORT_LEVELS` | 可选:逗号分隔的档位表(= JSON 的 `reasoning_effort_levels`),声明该网关模型**真实接受**的档位(如 GLM-5.3-Flash 是 `low,high,max`)。常用档位词是 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra`;`none` / `off` 不是档位,写进去会报错。**只校验,不选**:选了表里没有的档位会在**请求发出前**报错,而不是被网关静默映射(直连官方端点也可能不校验,对 `medium`/`minimal`/`ultra` 一律 200,所以 200 不代表被采纳)。不设则宽松、不校验 |
+| `NUWAX_THINKING_OFF_STYLE` | 可选。按精确模型 ID 声明 rig Chat 线的关闭写法:`chat_template_kwargs`(vLLM/sglang/Qwen 模板开关)或 `none`(OpenAI 写法 `reasoning_effort:"none"`)。旧名 `NUWAX_THINKING_OFF` 仍可用(两者都设且解析后相同视为一致,不同则点名两个变量报错)。等价于 JSON 的 `thinking_off` |
+
+`NUWAX_REASONING_EFFORT_LEVELS` 与 `NUWAX_THINKING_CONFIG` 的 provider 字段必须能附着到一个
+provider:随网关启动组使用,或配合 `-c model_provider=<id>`。纯 config.toml 选 provider 时
+**不要用**这些环境变量(会报错指路),直接把字段写进该 provider 表(见 §1.5)。只带意图字段
+(`default_effort` / `force_off`)的 JSON 不需要附着。
 
 ### 自动压缩
 
@@ -321,9 +385,13 @@ nuwax-harness -c model_provider=mimo-responses   # 临时覆盖,不改任何文�
 - 优先级:显式 CLI(`-m` / `-c`)> 环境种子(`NUWAX_*`)> config.toml。
 - `nuwax_env` 是引擎保留的 provider ID,不要在配置文件里手工定义同名 provider。
 - 自定义 provider 不弹官方登录界面,Key 在环境变量里即可直接进交互式/exec。
+- 思考相关的 provider 字段与 `NUWAX_THINKING_CONFIG` 的 provider 字段一一对应:
+  `reasoning_effort_levels`(允许档位,只校验不选)、`reasoning_can_disable`(能否关)、
+  `thinking_off`(Chat 线关的写法,按精确模型 ID)、`thinking_effort_style`(Anthropic 线
+  正档位的写法:`adaptive` / `output_config`)。默认档位是顶层 `model_reasoning_effort`
+  (等价于 JSON 的 `default_effort`)。写法取决于部署,探测后声明,不按模型名推断(§1.3)。
 - 常用可选字段:`max_output_tokens`、`request_max_retries`、`stream_max_retries`、
-  `stream_idle_timeout_ms`、`reasoning_effort_levels`(档位表,声明后选错档位在本地
-  即报错,取值同 `NUWAX_REASONING_EFFORT_LEVELS`)、`image_byte_budget_bytes`
+  `stream_idle_timeout_ms`、`image_byte_budget_bytes`
   (同 `NUWAX_IMAGE_MAX_BYTES`)、`anthropic_prompt_caching`(Anthropic 线 prompt
   缓存,默认关);MCP 工具全量直出可写 `[tools] tool_search = false`(同
   `NUWAX_TOOL_SEARCH=false`)。
@@ -362,7 +430,10 @@ nuwax-harness -c model_provider=mimo-responses   # 临时覆盖,不改任何文�
 | --- | --- |
 | 报 NUWAX_* 组不完整 / 孤立设置 | CLI 启动组必须成组:`NUWAX_BASE_URL` + `NUWAX_WIRE_API` + `NUWAX_API_KEY`;`NUWAX_BRIDGE`、重试、输出上限、档位表也须随组(或用 `-c` 指定 provider) |
 | 报 "Not inside a trusted directory" | 交互式与 `exec` 需在 Git 仓库内运行;非 Git 目录加 `--skip-git-repo-check`(见 §1.4) |
-| 平台报 effort 取值不支持 / 不支持关闭思考 | CLI 侧不设 `NUWAX_MODEL_REASONING_EFFORT` 时不发档位字段(由平台默认执行);设了平台不接受的值就换掉(如 `low`/`high`/`max`)。**更彻底的做法**:设 `NUWAX_REASONING_EFFORT_LEVELS='low,high,max'` 声明该网关模型真实接受的档位,之后选了表里没有的档位(或关思考)会在**请求发出前**就报错,而不是被网关静默映射成别的档位——直连官方端点也可能不校验(实测对 `medium`/`minimal`/`ultra` 一律返回 200),所以 200 不代表档位被采纳。声明后务必同时给一个真实存在的档位。另:"关思考"发的是 `thinking:{type:"disabled"}`,始终思考的模型会拒,这时也给显式档位而不是关 |
+| 平台报 effort 取值不支持 / 不支持关闭思考 | 在 `NUWAX_THINKING_CONFIG.reasoning_effort_levels` 声明该网关模型真实接受的档位(如 `["low","high","max"]`),之后选了表里没有的档位会在**请求发出前**报错,而不是被网关静默映射——直连官方端点也可能不校验(实测对 `medium`/`minimal`/`ultra` 一律返回 200),所以 200 不代表档位被采纳。声明后务必同时给一个真实存在的 `default_effort`(或不给,走厂商默认) |
+| 选了"关思考"但模型仍在思考 / 日志出现"本轮使用厂商默认" | 当前路由没声明关的写法,引擎按契约**省略**了开关(不猜),由部署的模板默认决定。Chat 线:探测部署接受哪种写法后在 `thinking_off` 里按精确模型 ID 声明(`chat_template_kwargs` 或 `none`);Anthropic 线固定发 `thinking:{type:"disabled"}`,网关拒绝的模型(如 MiniMax M3.1-Flash)请声明 `reasoning_can_disable=false` 让它在请求前拒绝 |
+| 报 `Invalid NUWAX_THINKING_CONFIG.<路径>` | JSON 有未知字段 / `null` / 类型错 / 空表 / 空白 ID / 非法词 / 跨字段冲突,错误里带字段路径;wire 不匹配(`thinking_off` 配在非 Chat 线、`thinking_effort_style` 配在非 Anthropic 线)同样在此报错 |
+| 报 `NUWAX_MODEL_REASONING_EFFORT = ... conflicts with NUWAX_THINKING_CONFIG.default_effort = ...` | 旧变量与 JSON 的同一字段取值不同;二选一,或改成相同值 |
 | 401 / 鉴权失败 | Key 与基址不属于同一平台或套餐 |
 | unknown model / 模型不存在 | `NUWAX_MODEL` 拼写与平台不一致(注意大小写) |
 | bridge 相关报错 | `native` 只能配 Responses;`genai` 只能配 chat/anthropic |
@@ -517,9 +588,39 @@ MiMo 的 `https://token-plan-cn.xiaomimimo.com/anthropic`),不要自行拼接
 `/v1/messages`。
 
 > 思考档位默认**不传**——请求里不带 effort 字段,由模型侧走自身的默认值
-> (各家模型支持的档位不同,不做统一假设)。需要固定档位时再设
-> `NUWAX_MODEL_REASONING_EFFORT`(如 `"high"`);模型不支持思考则用
-> `"NUWAX_DISABLE_THINKING": "true"`。
+> (各家模型支持的档位不同,不做统一假设)。需要固定档位、声明允许档位或关思考时,
+> 用**一个** `NUWAX_THINKING_CONFIG`(与 CLI 同一 JSON,见 §1.3「思考行为」):
+>
+> ```json
+> "NUWAX_THINKING_CONFIG": "{"default_effort":"high","reasoning_effort_levels":["low","high"],"thinking_effort_style":"adaptive"}"
+> ```
+>
+> 宿主会在 `session/new` 的 `reasoning_effort` 选项里看到声明的档位,用户选档优先于
+> `default_effort`,`force_off=true` 时改选被拒。旧的 `NUWAX_MODEL_REASONING_EFFORT` /
+> `NUWAX_DISABLE_THINKING` / `NUWAX_REASONING_EFFORT_LEVELS` / `NUWAX_THINKING_OFF_STYLE`
+> 仍可用,与 JSON 按字段合并。
+
+**带思考行为的完整示例**(平台按部署下发;把 Key、基址、模型换成你的):
+
+```json
+{
+  "nuwax-harness-acp-ts": {
+    "command": "nuwax-harness-acp-ts",
+    "env": {
+      "NUWAX_BASE_URL": "https://token-plan-cn.xiaomimimo.com/anthropic",
+      "NUWAX_API_PROTOCOL": "anthropic",
+      "NUWAX_MODEL": "mimo-v2.6-flash",
+      "NUWAX_API_KEY": "<YOUR_API_KEY>",
+      "NUWAX_MODEL_CONTEXT_WINDOW": "128000",
+      "NUWAX_THINKING_CONFIG": "{\"default_effort\":\"high\",\"reasoning_effort_levels\":[\"low\",\"high\"],\"thinking_effort_style\":\"adaptive\"}"
+    }
+  }
+}
+```
+
+JSON 在宿主 env 里是一个**字符串**(引号要转义),引擎与适配器用同一套校验;写错会在适配器
+启动时报 `Invalid NUWAX_THINKING_CONFIG.<路径>`。平台侧按部署保存这个对象,用户换模型服务时
+只换这一组 env,不要把上一个部署的 `NUWAX_THINKING_CONFIG` 带过去。
 
 在宿主里新建会话,发一句「请只回复:OK」,收到回复即接入完成。
 也可以不全局安装,直接 `npx -y @nuwax-ai/nuwax-harness-acp-ts` 作为 command。
@@ -544,9 +645,10 @@ MiMo 的 `https://token-plan-cn.xiaomimimo.com/anthropic`),不要自行拼接
 | `NUWAX_MAX_OUTPUT_TOKENS` | 每次生成的输出上限(正整数,不是上下文窗口)。CLI 与 ACP 两侧同名同义,一处配置两侧通用;非法值会在适配器启动时报错 | 不设 |
 | `NUWAX_PROVIDER_ID` | 网关的 provider ID(可选) | `custom-gateway` |
 | `NUWAX_PROVIDER_NAME` | 网关展示名(可选),缺省回退 `NUWAX_MODEL`,再回退 `Custom Gateway` | — |
-| `NUWAX_DISABLE_THINKING` | 设为 `true`/`1`/`yes`/`on` 时把推理力度固定为 `none`,即**关闭思考**(用于不支持推理的模型);这是 ACP 侧关闭思考的开关,CLI 侧用 `NUWAX_MODEL_REASONING_EFFORT=none` | 不启用 |
-| `NUWAX_MODEL_REASONING_EFFORT` | 推理力度。需要固定档位时才设;不设时请求不带 effort 字段(1.2.37 起的哨兵行为,由模型侧走自身默认),不再无条件钉 `medium` | 不设 |
-| `NUWAX_REASONING_EFFORT_LEVELS` | 逗号分隔的档位表,声明该网关模型真实接受的档位(如 `low,high,max`);取值、校验时机与"200 不等于被采纳"的说明见第一部分 §1.3。适配器在需要兜底时取**你列出的第一个档位**;更重要的是它透传给引擎,之后选了表里没有的档位、或关思考,会在**请求发出前**报错 | 不设(宽松) |
+| `NUWAX_THINKING_CONFIG` | **推荐**。一个 JSON 描述当前部署的思考行为:`default_effort` / `force_off` / `reasoning_effort_levels` / `reasoning_can_disable` / `thinking_off`(Chat)/ `thinking_effort_style`(Anthropic)。字段与规则见 §1.3「思考行为」。适配器消费它:意图字段进会话(用户选档优先,`force_off` 钉住),provider 字段进环境网关的 provider;**不会**把它原样转发给引擎子进程 | 不设 |
+| `NUWAX_DISABLE_THINKING` | 设为 `true`/`1`/`yes`/`on` 时把推理力度固定为 `none`,即**关闭思考**。等价于 JSON 的 `force_off`;两者都设须一致。适配器消费,不转发给引擎 | 不启用 |
+| `NUWAX_MODEL_REASONING_EFFORT` | 推理力度。等价于 JSON 的 `default_effort`;两者都设须一致。不设时请求不带 effort 字段(由模型侧走自身默认),不再无条件钉 `medium` | 不设 |
+| `NUWAX_REASONING_EFFORT_LEVELS` | 逗号分隔的档位表,声明该网关模型真实接受的档位(如 `low,high,max`)。等价于 JSON 的 `reasoning_effort_levels`;**只校验,不选**(适配器不再取首项当默认)。适配器把它写进网关的 provider 定义,宿主的档位选项就是这张表;选了表里没有的档位在**请求发出前**报错 | 不设(宽松) |
 
 > 请求/流重试与流空闲超时(`NUWAX_REQUEST_MAX_RETRIES` / `NUWAX_STREAM_MAX_RETRIES` /
 > `NUWAX_STREAM_IDLE_TIMEOUT_MS`)属于 **CLI 启动组**,适配器不读它们,ACP 侧固定用
@@ -569,12 +671,15 @@ MiMo 的 `https://token-plan-cn.xiaomimimo.com/anthropic`),不要自行拼接
 
 ## 2.5 引擎侧开关(环境变量同样生效)
 
-适配器把环境原样传给 app-server 子进程,因此**第一部分 §1.3 里"模型能力 / 自动压缩 /
+适配器把环境原样传给 app-server 子进程,因此**第一部分 §1.3 里"自动压缩 /
 图片预算 / 工具与出站"这几组变量在这里同样有效**。适配器自己消费的
 `NUWAX_BASE_URL`、`NUWAX_WIRE_API`、`NUWAX_API_PROTOCOL`、`NUWAX_API_KEY`、
-`NUWAX_BRIDGE`、`NUWAX_MAX_OUTPUT_TOKENS` 会从子进程环境剥离,因此不会触发引擎
-"启动组不完整/孤立设置"的报错(`NUWAX_MODEL` 例外地留在子进程环境里,单独设置它
-本来就合法:只换模型不换端点)。
+`NUWAX_BRIDGE`、`NUWAX_MAX_OUTPUT_TOKENS`,以及**全部思考相关变量**
+(`NUWAX_THINKING_CONFIG`、`NUWAX_REASONING_EFFORT_LEVELS`、`NUWAX_MODEL_REASONING_EFFORT`、
+`NUWAX_DISABLE_THINKING`、`NUWAX_THINKING_OFF_STYLE` / `NUWAX_THINKING_OFF`,以及
+`CODEX_MODEL_REASONING_EFFORT` / `CODEX_DISABLE_THINKING` 别名)都会从子进程环境剥离,因此不会触发引擎"启动组不完整/孤立设置"的报错,也不会给
+引擎留下第二份默认值(`NUWAX_MODEL` 例外地留在子进程环境里,单独设置它本来就合法:只换
+模型不换端点)。思考相关的意图与 provider 字段由适配器经会话和网关定义传给引擎。
 
 对 ACP 宿主最常需要显式设置的变量:
 
@@ -615,6 +720,10 @@ export NUWAX_WIRE_API='chat'
 export NUWAX_API_KEY='<YOUR_API_KEY>'
 export NUWAX_MODEL='mimo-v2.6-flash'          # 或 mimo-v2.5
 export NUWAX_MODEL_CONTEXT_WINDOW='128000'    # 按平台实际规格填写
+
+# 思考行为(一个 JSON;Chat 线实测 none 与模板开关都能关,Anthropic 线档位要和 adaptive 一起发):
+# export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels":["low","high"],"thinking_effort_style":"adaptive"}'   # Anthropic 线
+# export NUWAX_THINKING_CONFIG='{"default_effort":"none","thinking_off":{"mimo-v2.6-flash":"none"}}'                                       # Chat 线:默认关
 ```
 
 #### GLM(智谱)
@@ -639,10 +748,11 @@ export NUWAX_WIRE_API='chat'
 export NUWAX_API_KEY='<YOUR_API_KEY>'
 export NUWAX_MODEL='GLM-5.3-Flash'
 export NUWAX_MODEL_CONTEXT_WINDOW='1000000'    # GLM-5.3-Flash 实测 ~1M(非 128k)
-# 推荐声明真实档位并显式选一个(GLM-5.3/5.3-Flash/5.3-FlashX 只有 low/high/max,
-# 都不设时适配器兜底 medium,会被网关静默降档):
-# export NUWAX_REASONING_EFFORT_LEVELS='low,high,max'
-# export NUWAX_MODEL_REASONING_EFFORT='high'
+# 声明真实档位(GLM-5.3 系列只有 low/high/max),选表外档位会在请求前报错:
+# export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels":["low","high","max"]}'
+# GLM-5.3-Flash 不可关思考(Coding Plan 网关拒绝;实测):要本地拒绝而不是被网关 400,加
+#   "reasoning_can_disable": false
+# Anthropic 线正档位用 output_config.effort 单发(实测),即不设 thinking_effort_style
 ```
 
 #### Step(阶跃)
@@ -663,10 +773,6 @@ export NUWAX_MODEL='step-5-preview'           # 或 step-3.7-flash
 export NUWAX_MODEL_CONTEXT_WINDOW='128000'
 ```
 
-export NUWAX_MODEL='step-5-preview'           # 或 step-3.7-flash
-export NUWAX_MODEL_CONTEXT_WINDOW='128000'
-```
-
 #### 自定义 / 私有部署模型(vLLM / Ollama / 公司网关聚合层)
 
 目录里没有条目,**`NUWAX_MODEL_CONTEXT_WINDOW` 必填**——不配会用 272k 合成占位,
@@ -683,6 +789,12 @@ export NUWAX_MODEL='Qwen3-235B-A22B'
 export NUWAX_MODEL_CONTEXT_WINDOW='131072'   # ★ 必填:按部署参数(max-model-len)填
 export NUWAX_MAX_OUTPUT_TOKENS='8192'        # 建议显式,别吃满窗口
 
+# 思考行为按部署声明(不按模型名推断;vLLM/SGLang 的"关"写法取决于模板与启动参数):
+# 探测方法:对 /tokenize 看预填(裸 <think> = 默认开),或分别试 reasoning_effort:"none" 与
+# chat_template_kwargs.enable_thinking=false,对比响应里的 reasoning_tokens 是否为 0。
+# export NUWAX_THINKING_CONFIG='{"default_effort":"none","thinking_off":{"Qwen3-235B-A22B":"chat_template_kwargs"}}'
+# export NUWAX_THINKING_CONFIG='{"default_effort":"none","thinking_off":{"Qwen3-235B-A22B":"none"}}'   # 另一种写法
+
 # 按需微调(都可不设):
 # export NUWAX_AUTO_COMPACT_RATIO='0.7'      # 窗口 70% 就压缩(默认 80%)
 # export NUWAX_IMAGE_MAX_BYTES='4194304'     # 多模态部署放宽单图到 4 MiB
@@ -694,8 +806,8 @@ export NUWAX_MAX_OUTPUT_TOKENS='8192'        # 建议显式,别吃满窗口
 - [ ] `NUWAX_MODEL_CONTEXT_WINDOW` == 部署的真实窗口(max-model-len / 平台规格)
 - [ ] 协议对齐:OpenAI 兼容端点用 `chat`;暴露了 `/v1/responses` 才用 `responses`;
       Anthropic 端点用 `API_PROTOCOL=anthropic`
-- [ ] 推理档位:模型不吃 effort 字段就设 `NUWAX_DISABLE_THINKING=true`;
-      吃部分档位就设 `NUWAX_REASONING_EFFORT_LEVELS` 声明真实档位
+- [ ] 思考行为:用 `NUWAX_THINKING_CONFIG` 声明允许档位 / 默认档位 / 关的写法(按部署探测后
+      声明,见 §1.3);模型不可关时加 `"reasoning_can_disable": false` 让它在请求前拒绝
 - [ ] 图片:宿主会塞整屏截图时确认 `NUWAX_REQUEST_IMAGE_MAX_BYTES`(默认 20 MiB)
   不超过网关请求体上限
 
@@ -705,7 +817,44 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 只在终端 `export` 对已运行的宿主无效(§2.2 的最小配置即宿主 `env` 块的完整内容)。
 
 切换平台 = 换一组 `NUWAX_BASE_URL` / `NUWAX_API_PROTOCOL` / `NUWAX_WIRE_API` /
-`NUWAX_API_KEY` / `NUWAX_MODEL`,重启适配器即可。
+`NUWAX_API_KEY` / `NUWAX_MODEL` / `NUWAX_THINKING_CONFIG`,重启适配器即可。
+
+**对接步骤**(平台把模型服务接进宿主):
+
+1. **按部署准备一组 env**:`NUWAX_BASE_URL` / `NUWAX_API_PROTOCOL` / `NUWAX_WIRE_API`(Anthropic
+   时省略)/ `NUWAX_API_KEY` / `NUWAX_MODEL` / `NUWAX_MODEL_CONTEXT_WINDOW`,以及
+   `NUWAX_THINKING_CONFIG`(§1.3)。同一个模型 ID 在不同部署可以是不同的 JSON。
+2. **写进宿主的 agent env**(§2.2 的 JSON 块),不是终端 `export`——宿主拉起适配器时只读自己的 env。
+3. **启动并验证**:新建会话发「请只回复:OK」。看三件事:① 回复正常;② `session/new` 返回的
+   `reasoning_effort` 选项里是 `reasoning_effort_levels` 声明的档位、当前值是 `default_effort`;
+   ③ 需要时抓包核对线上 body(关思考:Chat 线是模板开关或 `reasoning_effort:"none"`,Anthropic
+   线是 `thinking:disabled`;正档位:Chat 线 `reasoning_effort`,Anthropic 线按
+   `thinking_effort_style`)。
+4. **用户在宿主里选档**:用户选择优先于 `default_effort`;选表外档位在请求前报错;
+   `force_off=true` 时改选被拒。
+5. **切部署**:换 env 重启适配器。另一个地址 = 另一个部署,不继承上一个部署的 thinking 字段。
+
+**写法怎么确定**(`thinking_off` / `thinking_effort_style` 按部署探测,不按模型名猜):
+
+- Chat 线关思考:对端点分别试 `reasoning_effort:"none"` 与
+  `chat_template_kwargs.enable_thinking=false`,看响应的 `reasoning_tokens`(或 `reasoning_content`)
+  是否为 0;vLLM 还可用 `/tokenize` 看预填(裸 `<think>` = 默认开,闭合 `<think></think>` = 关)。
+  都能关就选一个写进 `thinking_off`;都不行就不声明,引擎会省略并提示。
+- Anthropic 线正档位:分别试 `output_config.effort` 单发与 `thinking:adaptive + output_config.effort`,
+  对比不同档位下的思考长度;哪种有差异就声明哪种(`output_config` / `adaptive`)。
+- 不可关的模型(网关明确拒绝关):声明 `reasoning_can_disable:false`(须同时给档位表),
+  让它在请求前拒绝而不是被网关 400。
+
+**已实测的部署**(仅供对照;换部署请重新探测):
+
+| 部署 | 线 | 关思考 | 正档位 |
+| --- | --- | --- | --- |
+| Qwen4-35B-A3B(m10092 vLLM,模板默认关) | Chat | `thinking_off` = `chat_template_kwargs` | `reasoning_effort` |
+| Qwen3.8-27B(nuwao link vLLM,模板默认开) | Chat | `thinking_off` = `none`(或模板开关);省略会继续思考 | `low`(该端点拒绝 `high`) |
+| MiMo Token Plan flash/pro | Chat / Anthropic | Chat:`none`;Anthropic:`thinking:disabled` | Anthropic 必须 `thinking_effort_style:adaptive` |
+| GLM-5.3-Flash Coding Plan | Chat / Anthropic | 不可关 → `reasoning_can_disable:false` | Anthropic:`output_config`(默认) |
+| MiniMax M3 / M3.1-Flash | Chat / Anthropic | Chat 省略即无 reasoning;Anthropic M3 `disabled`,M3.1-Flash 不可关 | Anthropic `thinking_effort_style:adaptive` |
+| Kimi k3 | Chat / Anthropic | Chat 未取证(省略 + 提示);Anthropic `disabled` | Chat `low`;Anthropic 四种写法均无效 |
 
 ## 2.8 排查
 
@@ -713,7 +862,11 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | --- | --- |
 | `session/new` 返回 Authentication required | base URL 变量没有进入适配器进程的环境;检查宿主的 env 配置 |
 | 提示 binary is not installed | 已设 `NUWAX_HARNESS_CACHE_DIR` 时,用**同一个值**运行一次 `nuwax-harness --version` 触发下载;未设时运行一次 `nuwax-harness --version`,或设 `NUWAX_PATH` 指向已有二进制,或设 `NUWAX_HARNESS_CACHE_DIR` 指向安装期与运行期共享的缓存根目录 |
-| 平台报 effort 取值不支持 / 不支持关闭思考 | **1.2.37 起,什么都不设时请求不带 effort 字段**(由模型侧走自身默认;早期版本这里硬编码 `medium`,导致 GLM-5.3 等只收 `low,high,max` 的网关全量拒单——即"medium 事故",已修复)。需要固定档位时设 `NUWAX_MODEL_REASONING_EFFORT`;**更推荐设 `NUWAX_REASONING_EFFORT_LEVELS`**(如 `'low,high,max'`)声明该网关模型真实接受的档位:档位不匹配会在**请求发出前**报错(点名缺哪个档位),不再被网关静默映射(直连官方端点也可能不校验,实测对 `medium`/`minimal`/`ultra` 一律 200,所以 200 不代表档位被采纳)。若显式给了 `NUWAX_MODEL_REASONING_EFFORT` 而它不在档位表里,适配器**不代为替换**,按你给的值发出去,由引擎拒绝并说明——静默改写比报错更糟。"关思考"走 `NUWAX_DISABLE_THINKING`(发 `thinking:{type:"disabled"}`),始终思考的平台会拒,这时也改给显式档位 |
+| 平台报 effort 取值不支持 / 不支持关闭思考 | 什么都不设时请求不带 effort 字段(由模型侧走自身默认)。要固定档位或声明档位,用 `NUWAX_THINKING_CONFIG`(`default_effort` / `reasoning_effort_levels`,见 §1.3):选了表外档位在**请求发出前**报错(点名缺哪个档位),不再被网关静默映射(直连官方端点也可能不校验,实测对 `medium`/`minimal`/`ultra` 一律 200,所以 200 不代表档位被采纳)。显式给的 `default_effort` 不在档位表里,JSON 本身在启动期报错,不代为替换——静默改写比报错更糟 |
+| 宿主的档位选项是空的 / 选档位报 Invalid params | 适配器 ≥1.2.73 起,环境网关的模型也会出现在模型列表里并带上 `reasoning_effort_levels` 声明的档位;旧版本对不在引擎目录里的网关模型不宣传档位。升级适配器,或在 JSON 里声明 `reasoning_effort_levels` |
+| 选了"关思考"但模型仍在思考 / 收到"本轮使用厂商默认"提示 | 当前路由没声明关的写法,引擎省略了开关(不猜),由部署默认决定。Chat 线在 `thinking_off` 里按精确模型 ID 声明写法;Anthropic 线固定发 `thinking:{type:"disabled"}`,网关拒绝的模型用 `reasoning_can_disable:false` 让它请求前拒绝 |
+| 宿主 `providers/set` 到另一个地址后,档位/写法变了 | 这是设计:另一个地址 = 另一个部署,目标部署没下发就不继承任何旧 thinking 字段或默认值。同一地址的 `providers/set` 会保留 provider 已声明的 thinking 字段 |
+| 改档位报 "This deployment pins thinking off" | 部署下发了 `force_off=true`,会话被钉在关思考;要改档位需改部署配置 |
 | 401 / 鉴权失败 | Key 与基址不属于同一平台或套餐;只设一把 Key,避免串用 |
 | unknown model / 模型不存在 | 模型变量拼写与平台不一致(注意大小写) |
 | 网关返回 413 / 宿主对话越聊越慢 | 图片占请求体:设 `NUWAX_REQUEST_IMAGE_MAX_BYTES`(默认 20 MiB)、必要时 `NUWAX_IMAGE_MAX_BYTES`;长会话另见下面两行 |
@@ -723,7 +876,7 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 大窗口会话切到小窗口模型后卡住 / 报超窗 | 内置引擎 0.18.30 起由**迁移压缩**自动处理(宿主侧无需任何配置);若仍出现,见第一部分 §1.7 同名行 |
 | 上下文裁剪异常 | 上下文窗口变量未设或与实际不符;输出、文本和图片都占窗口 |
 | bridge 相关报错 | `native` 只能配 Responses;`genai` 只能配 chat/anthropic;单独设 bridge 不设 base URL 会报错 |
-| 宿主发送了 `providers/set` 或显式 `authenticate` | 会按优先级**替换**环境网关及其凭据;想继续用部署环境,不要让宿主主动改登录方式 |
+| 宿主发送了 `providers/set` 或显式 `authenticate` | 路由与凭据按优先级**替换**环境网关;thinking 字段按部署处理:同一地址保留 provider 已声明的,另一个地址不继承。想继续用部署环境,不要让宿主主动改登录方式 |
 | 日志排查 | 设 `APP_SERVER_LOGS=<目录>`(或 `NUWAX_LOG_DIR=<目录>`)后重试,查 `engine.<日期>.log`(引擎行为,含 tracing 文本)与 `app-server.<日期>.log`(适配器收发字节数)。引擎日志不由 `RUST_LOG` 以外的开关控制;不想要可设 `NUWAX_LOG_ENGINE_STDERR=0`。发出去前先过一遍内容,引擎日志含工作区信息 |
 
 ---
@@ -738,8 +891,10 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 基址 / Key / 模型 / 桥 | `NUWAX_BASE_URL` / `NUWAX_API_KEY` / `NUWAX_MODEL` / `NUWAX_BRIDGE` | 同名同义 |
 | 输出上限 | `NUWAX_MAX_OUTPUT_TOKENS` | 同名同义,一处配置两侧通用 |
 | 重试与流空闲超时 | `NUWAX_REQUEST_MAX_RETRIES` / `NUWAX_STREAM_MAX_RETRIES` / `NUWAX_STREAM_IDLE_TIMEOUT_MS` | **CLI 启动组专用**;适配器不读,ACP 侧用引擎默认值 |
-| 推理力度 / 关思考 | `NUWAX_MODEL_REASONING_EFFORT`(取 `none` 即关思考) | 档位同上;关思考另有开关 `NUWAX_DISABLE_THINKING=true` |
-| 档位表 | `NUWAX_REASONING_EFFORT_LEVELS` | 同名同义,透传给引擎执行;适配器另外用它作为兜底档位 |
+| 思考行为(推荐) | `NUWAX_THINKING_CONFIG`(同一 JSON) | 同名同义;意图进会话、provider 字段进网关定义,不转发给引擎 |
+| 推理力度 / 关思考 | `NUWAX_MODEL_REASONING_EFFORT`(取 `none` 即关思考) | 档位同上;关思考另有 `NUWAX_DISABLE_THINKING=true`(= JSON 的 `force_off`)。两者都在适配器消费,不转发 |
+| 档位表 | `NUWAX_REASONING_EFFORT_LEVELS` | 同名同义(= JSON 的 `reasoning_effort_levels`);适配器写进网关 provider,**只校验不选** |
+| 关的写法 / 正档位写法 | config.toml 的 `thinking_off` / `thinking_effort_style`(或 JSON 同名字段) | 同上,经 JSON 或 `providers/set` 的 `_meta.thinking` |
 | 上下文窗口 / 自动压缩 | `NUWAX_MODEL_CONTEXT_WINDOW` / `NUWAX_AUTO_COMPACT_TOKEN_LIMIT` / `NUWAX_AUTO_COMPACT_RATIO` | 同名同义(引擎侧生效) |
 | 图片预算 | `NUWAX_IMAGE_MAX_BYTES` / `NUWAX_REQUEST_IMAGE_MAX_BYTES` / `NUWAX_IMAGE_ENTRY_MAX_*` / `NUWAX_IMAGE_MAX_COUNT` | 同名同义(引擎侧生效);入口限额的含义、范围与默认值见 §1.3「工具输出图片入口」 |
 | 工具表 / 出站 | `NUWAX_TOOL_SEARCH` / `NUWAX_OPENAI_EGRESS` | 同名同义(引擎侧生效) |
@@ -772,9 +927,11 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | `NUWAX_REQUEST_MAX_RETRIES` / `NUWAX_STREAM_MAX_RETRIES` | CLI 启动组 | 请求 / 流重试 | 4 / 5 |
 | `NUWAX_STREAM_IDLE_TIMEOUT_MS` | CLI 启动组 | 流空闲超时(毫秒) | 300000 |
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 两侧 | 模型真实上下文窗口 | 按模型目录 |
-| `NUWAX_MODEL_REASONING_EFFORT` | 两侧 | 推理力度 | 不发档位 |
-| `NUWAX_REASONING_EFFORT_LEVELS` | 两侧 | 网关真实档位表(选了非法档位请求前报错) | 宽松 |
-| `NUWAX_DISABLE_THINKING` | ACP | 关闭思考 | 不启用 |
+| `NUWAX_THINKING_CONFIG` | 两侧 | **推荐**:一个 JSON 描述部署的思考行为(默认档位 / 强制关 / 允许档位 / 能否关 / 关与正档位的写法) | 不设 |
+| `NUWAX_MODEL_REASONING_EFFORT` | 两侧 | 推理力度(= JSON `default_effort`) | 不发档位 |
+| `NUWAX_REASONING_EFFORT_LEVELS` | 两侧 | 网关真实档位表(= JSON `reasoning_effort_levels`;选了非法档位请求前报错) | 宽松 |
+| `NUWAX_DISABLE_THINKING` | ACP | 关闭思考(= JSON `force_off`) | 不启用 |
+| `NUWAX_THINKING_OFF_STYLE` / `NUWAX_THINKING_OFF` | 两侧 | Chat 线关的写法(= JSON `thinking_off`);后者为旧名别名 | 不设 |
 | `NUWAX_AUTO_COMPACT_TOKEN_LIMIT` / `NUWAX_AUTO_COMPACT_RATIO` | 引擎 | 自动压缩阈值 / 窗口比例 | 80% 窗口 |
 | `NUWAX_IMAGE_MAX_BYTES` | 引擎 | 单图编码预算 | 按线路(2 MiB 或不限) |
 | `NUWAX_REQUEST_IMAGE_MAX_BYTES` | 引擎 | 整请求内联图片预算 | 20 MiB |
