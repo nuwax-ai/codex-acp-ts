@@ -943,14 +943,17 @@ export class CodexAppServerClient {
         return await this.sendRequest({method: "hooks/list", params});
     }
 
-    /** Invoked after a successful config write that reloads the user config
-     * (fork 2026-12-06 review round 4): anything cached from the engine's
-     * effective config — provider definitions — is stale from here on. */
+    /** Invoked after a successful config write (fork 2026-12-06 review round
+     * 4): anything cached from the engine's effective config — provider
+     * definitions — is stale from here on. */
     onConfigReloaded?: () => void;
 
     async configBatchWrite(params: ConfigBatchWriteParams): Promise<ConfigWriteResponse> {
         const response: ConfigWriteResponse = await this.sendRequest({method: "config/batchWrite", params});
-        if (params.reloadUserConfig) this.onConfigReloaded?.();
+        // Any successful write can change a provider's definition on disk; a
+        // cached definition is stale from here on whether or not the engine
+        // reloaded its own config (a new session reads the disk config fresh).
+        this.onConfigReloaded?.();
         return response;
     }
     async accountRead(params: GetAccountParams): Promise<GetAccountResponse> {

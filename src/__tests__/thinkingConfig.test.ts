@@ -189,3 +189,16 @@ describe("NUWAX_THINKING_CONFIG: an empty thinking_off map is a deliberate clear
         expect(merged.provider.thinking_off).toEqual({});
     });
 });
+
+describe("NUWAX_THINKING_CONFIG: thinking_inline (engine parity)", () => {
+    it("parses, carries into the provider fields, and gates to the rig Chat wire", () => {
+        expect(parseThinkingConfig('{"thinking_inline":true}').thinking_inline).toBe(true);
+        expect(providerFieldsOf(parseThinkingConfig('{"thinking_inline":true}'))).toEqual({thinking_inline: true});
+        expect(() => parseThinkingConfig('{"thinking_inline":"yes"}')).toThrow(/\.thinking_inline: expected a boolean/);
+        expect(() => checkThinkingFieldsAgainstWire({thinking_inline: true}, "anthropic", undefined, "NUWAX_THINKING_CONFIG"))
+            .toThrow(/thinking_inline applies to the chat wire only/);
+        expect(() => checkThinkingFieldsAgainstWire({thinking_inline: true}, "chat", "genai", "NUWAX_THINKING_CONFIG"))
+            .toThrow(/thinking_inline is implemented by the rig bridge only/);
+        expect(() => checkThinkingFieldsAgainstWire({thinking_inline: true}, "chat", "rig", "NUWAX_THINKING_CONFIG")).not.toThrow();
+    });
+});

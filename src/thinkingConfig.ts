@@ -47,13 +47,17 @@ export interface ThinkingConfig {
     thinking_off?: Record<string, ThinkingOffMechanism>;
     /** How a positive tier is spelled on the Anthropic wire. */
     thinking_effort_style?: ThinkingEffortStyle;
+    /** The deployment's template prefills a bare `<think>` (vLLM/SGLang Qwen
+     * templates without a reasoning parser); the engine's Chat bridge splits
+     * the inline thinking out of the content. Opt-in per deployment. */
+    thinking_inline?: boolean;
 }
 
 /** The provider fields the object carries (everything but the two intent fields). */
 export type ThinkingProviderFields = Omit<ThinkingConfig, "default_effort" | "force_off">;
 
 const FIELDS = new Set([
-    "default_effort", "force_off", "reasoning_effort_levels", "reasoning_can_disable", "thinking_off", "thinking_effort_style",
+    "default_effort", "force_off", "reasoning_effort_levels", "reasoning_can_disable", "thinking_off", "thinking_effort_style", "thinking_inline",
 ]);
 const THINKING_OFF_MECHANISMS = new Set(["chat_template_kwargs", "none"]);
 const THINKING_EFFORT_STYLES = new Set(["adaptive", "output_config"]);
@@ -142,6 +146,10 @@ export function parseThinkingConfig(raw: string): ThinkingConfig {
         }
         config.thinking_off = out;
     }
+    if (parsed['thinking_inline'] !== undefined) {
+        if (typeof parsed['thinking_inline'] !== "boolean") fail(".thinking_inline", "expected a boolean");
+        config.thinking_inline = parsed['thinking_inline'];
+    }
     if (parsed['thinking_effort_style'] !== undefined) {
         const style = parsed['thinking_effort_style'];
         if (typeof style !== "string" || !THINKING_EFFORT_STYLES.has(style)) {
@@ -184,7 +192,8 @@ export function hasProviderFields(config: ThinkingConfig): boolean {
     return config.reasoning_effort_levels !== undefined
         || config.reasoning_can_disable !== undefined
         || config.thinking_off !== undefined
-        || config.thinking_effort_style !== undefined;
+        || config.thinking_effort_style !== undefined
+        || config.thinking_inline !== undefined;
 }
 
 /** The provider fields as a plain object for the gateway definition. */
@@ -194,6 +203,7 @@ export function providerFieldsOf(config: ThinkingConfig): Partial<ThinkingProvid
     if (config.reasoning_can_disable !== undefined) out.reasoning_can_disable = config.reasoning_can_disable;
     if (config.thinking_off !== undefined) out.thinking_off = {...config.thinking_off};
     if (config.thinking_effort_style !== undefined) out.thinking_effort_style = config.thinking_effort_style;
+    if (config.thinking_inline !== undefined) out.thinking_inline = config.thinking_inline;
     return out;
 }
 
@@ -211,6 +221,14 @@ export function checkThinkingFieldsAgainstWire(
         }
         if (bridge === "genai" || bridge === "native") {
             throw new Error(`${name("thinking_off")} is implemented by the rig bridge only; unset NUWAX_BRIDGE or set it to "rig".`);
+        }
+    }
+    if (config.thinking_inline === true) {
+        if (wireApi !== "chat") {
+            throw new Error(`${name("thinking_inline")} applies to the chat wire only; this gateway uses "${wireApi}".`);
+        }
+        if (bridge === "genai" || bridge === "native") {
+            throw new Error(`${name("thinking_inline")} is implemented by the rig bridge only; unset NUWAX_BRIDGE or set it to "rig".`);
         }
     }
     if (config.thinking_effort_style !== undefined) {
@@ -269,6 +287,7 @@ export function mergeThinkingSources(
 
     if (cfg.reasoning_can_disable !== undefined) provider.reasoning_can_disable = cfg.reasoning_can_disable;
     if (cfg.thinking_effort_style !== undefined) provider.thinking_effort_style = cfg.thinking_effort_style;
+    if (cfg.thinking_inline !== undefined) provider.thinking_inline = cfg.thinking_inline;
 
     if (cfg.force_off && legacy.effort && legacy.effort.toLowerCase() !== "none") {
         throw new Error(

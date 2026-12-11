@@ -856,3 +856,43 @@ describe("pin × explicit refusal = configuration conflict (codex review round 4
         }
     });
 });
+
+describe("a config write drops what existing sessions cached (codex review round 5)", () => {
+    it("re-reads the provider view before the next turn, so a conflict that refused before the write still refuses", async () => {
+        vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
+        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_THINKING_CONFIG", '{"force_off":true,"reasoning_effort_levels":["low","high"]}');
+        try {
+            const m = createTestModel({id: "m", supportedReasoningEfforts: [lowEffort, highEffort], defaultReasoningEffort: "high"});
+            const {codexAcpAgent, codexAcpClient} = await createSession("m[high]", [m]);
+            const pid = codexAcpClient.getModelProvider();
+            const overrides = codexAcpClient.getModelProviderOverrides(pid) as {model_providers: Record<string, Record<string, unknown>>};
+            overrides.model_providers[pid!]!["reasoning_can_disable"] = false;
+            (codexAcpClient as unknown as {config: unknown}).config = overrides;
+            const server = codexAcpAgent as unknown as {effectiveTurnEffort: (s: unknown) => {effort: string}};
+            const state = codexAcpAgent.getSessionState("session-id");
+            expect(() => server.effectiveTurnEffort(state)).toThrow(/contradict/);
+            // A write drops the client's cached view; the session's must follow.
+            codexAcpClient.invalidateProviderConfigCache();
+            expect(() => server.effectiveTurnEffort(state)).toThrow(/contradict/);
+            expect(codexAcpClient.providerConfigGenerationNow()).toBeGreaterThan(state.providerViewGeneration ?? 0);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("a write WITHOUT reloadUserConfig still invalidates (a new session must read the disk fresh)", async () => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        const appServer = fixture.getCodexAppServerClient();
+        let canDisable = true;
+        appServer.configRead = (async () => ({
+            config: {model_providers: {"disk-gw": {name: "d", base_url: "https://d.example/v1", wire_api: "chat", reasoning_can_disable: canDisable}}},
+        })) as never;
+        (appServer as unknown as {sendRequest: () => Promise<unknown>}).sendRequest = async () => ({});
+        expect((await client.effectiveProviderConfig("disk-gw", "/w"))?.["reasoning_can_disable"]).toBe(true);
+        canDisable = false;
+        await appServer.configBatchWrite({edits: [], reloadUserConfig: false});
+        expect((await client.effectiveProviderConfig("disk-gw", "/w"))?.["reasoning_can_disable"]).toBe(false);
+    });
+});

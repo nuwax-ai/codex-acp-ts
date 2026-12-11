@@ -15,7 +15,7 @@ import type {
     CodexAppServerClient,
     ElicitationHandler,
 } from "./CodexAppServerClient";
-import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, noGatewayThinkingIntent, isThinkingOffMechanism,
+import {type EnvBridge, type ThinkingOffMechanism, getEnvContextWindow, getEnvModel, getEnvReasoningEffort, getEnvReasoningEffortLevels, getEnvThinkingOff, isThinkingDisabled, readGatewayConfigFromEnv, noGatewayThinkingIntent, isThinkingOffMechanism, checkWireBridgeCombination,
 } from "./CodexEnvConfig";
 import {
     checkThinkingFieldsAgainstWire,
@@ -1347,10 +1347,30 @@ export class CodexAcpClient {
         return config;
     }
 
+    /** Bumped every time the cached engine-side provider definitions are
+     * dropped; a session compares it to know whether its view is stale. */
+    private providerConfigGeneration = 0;
+
     /** Forgets every cached engine-side provider definition (a config write,
      * a reload/recovery, or a routing change invalidates them). */
     invalidateProviderConfigCache(): void {
         this.diskProviderConfigs.clear();
+        this.providerConfigGeneration += 1;
+    }
+
+    /** The current generation of the engine-side provider view (see
+     * {@link invalidateProviderConfigCache}). */
+    providerConfigGenerationNow(): number {
+        return this.providerConfigGeneration;
+    }
+
+    /**
+     * Whether `provider` is defined only on the engine side (config.toml), i.e.
+     * whether any cached view of it exists that a reload could invalidate.
+     * An in-memory definition (env gateway, `-c`) never goes stale.
+     */
+    providerViewIsEngineSide(provider: string | null): boolean {
+        return provider !== null && this.providerConfig(provider) === undefined;
     }
 
     /** @deprecated use {@link effectiveProviderConfig}; kept for the resume path's set shape. */
@@ -2227,6 +2247,16 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
         }
     }
     const wireApi = params.wireApi ?? declared;
+    // (review round 5) The bridge the gateway will carry must be able to serve
+    // this wire: checked here, before anything is built, with the same rule the
+    // environment gateway applies.
+    checkWireBridgeCombination(
+        wireApi,
+        params.bridge ?? (readGatewayConfigFromEnv()?.config.base_url === params.baseUrl
+            ? readGatewayConfigFromEnv()?.config.experimental_bridge
+            : undefined),
+        {bridge: "_meta.bridge / NUWAX_BRIDGE"},
+    );
     if (typeof params.baseUrl !== "string" || params.baseUrl.trim().length === 0) {
         throw RequestError.invalidParams(undefined, "baseUrl must be a non-empty string");
     }
@@ -2459,6 +2489,7 @@ function envDescribes(
 
 const THINKING_PROVIDER_FIELDS = [
     "reasoning_effort_levels", "reasoning_can_disable", "thinking_off", "thinking_effort_style",
+    "thinking_inline",
 ] as const;
 
 /**

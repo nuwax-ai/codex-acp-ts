@@ -208,6 +208,27 @@ export function noGatewayThinkingIntent(): {default_effort?: string; force_off?:
     }).intent;
 }
 
+/**
+ * The wire a bridge can serve (fork 2026-12-06 review round 5): `native` is a
+ * Responses-transport selection, `genai` serves chat/anthropic only, `rig`
+ * serves all three. Shared by the environment gateway and `providers/set` so a
+ * combination the engine would refuse at the first request is refused when the
+ * gateway is built, naming both.
+ */
+export function checkWireBridgeCombination(wireApi: string, bridge: string | undefined, source: {bridge: string; wire?: string}): void {
+    if (bridge === undefined || bridge === "rig") return;
+    if (bridge === "native" && wireApi !== "responses") {
+        throw new Error(
+            `${source.bridge} = "native" requires the OpenAI Responses wire; the chat and anthropic wires are only served by a model bridge`,
+        );
+    }
+    if (bridge === "genai" && wireApi === "responses") {
+        throw new Error(
+            `${source.bridge} = "genai" requires the chat or anthropic wire; responses is unsupported`,
+        );
+    }
+}
+
 export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
     const baseUrl = resolveEnvAlias(NUWAX_BASE_URL_ENV_VAR, CODEX_BASE_URL_ENV_VAR);
     const bridge = parseEnvBridge(resolveEnvAlias(NUWAX_BRIDGE_ENV_VAR, CODEX_BRIDGE_ENV_VAR));
@@ -251,12 +272,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
         );
     }
     const wireApi: GatewayWireApi = apiProtocol === "anthropic" ? "anthropic" : openAiWire;
-    if (bridge === "native" && wireApi !== "responses") {
-        throw new Error(`${CODEX_BRIDGE_ENV_VAR}/NUWAX_BRIDGE=native requires the OpenAI Responses protocol (api protocol "openai", wire "responses").`);
-    }
-    if (bridge === "genai" && wireApi === "responses") {
-        throw new Error(`${CODEX_BRIDGE_ENV_VAR}/NUWAX_BRIDGE=genai requires the chat or anthropic protocol; responses is unsupported.`);
-    }
+    checkWireBridgeCombination(wireApi, bridge, {bridge: `${CODEX_BRIDGE_ENV_VAR}/NUWAX_BRIDGE`});
 
     const providerName =
         resolveEnvAlias(NUWAX_PROVIDER_NAME_ENV_VAR, CODEX_PROVIDER_NAME_ENV_VAR).value
@@ -327,6 +343,7 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
             ...(merged.provider.reasoning_effort_levels === undefined ? {} : {reasoning_effort_levels: merged.provider.reasoning_effort_levels}),
             ...(merged.provider.reasoning_can_disable === undefined ? {} : {reasoning_can_disable: merged.provider.reasoning_can_disable}),
             ...(merged.provider.thinking_effort_style === undefined ? {} : {thinking_effort_style: merged.provider.thinking_effort_style}),
+            ...(merged.provider.thinking_inline === undefined ? {} : {thinking_inline: merged.provider.thinking_inline}),
         },
         // The deployment's intent, for the session to apply when the user has
         // not chosen a tier (see CodexAcpServer).

@@ -632,3 +632,15 @@ describe("NUWAX_THINKING_CONFIG without an environment gateway (codex review 202
         });
     });
 });
+
+describe("NUWAX_THINKING_CONFIG: thinking_inline reaches the gateway provider (engine parity)", () => {
+    it("is carried into the env gateway's provider definition", () => {
+        withEnv({
+            [NUWAX_BASE_URL_ENV_VAR]: "https://api.example.com",
+            [NUWAX_WIRE_API_ENV_VAR]: "chat",
+            "NUWAX_THINKING_CONFIG": '{"thinking_inline":true}',
+        }, () => {
+            expect(readGatewayConfigFromEnv()?.config.thinking_inline).toBe(true);
+        });
+    });
+});

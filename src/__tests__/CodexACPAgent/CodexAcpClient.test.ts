@@ -5240,3 +5240,40 @@ describe("pre-checks take the session's workspace (review round 4 follow-up)", (
         expect(client.offDecision("disk-gw", "m", undefined, "/b")).toBe("refused");
     });
 });
+
+describe("providers/set refuses a wire the bridge cannot serve (codex review round 5)", () => {
+    it.each([
+        ["native", "chat", /requires the OpenAI Responses wire/],
+        ["native", "anthropic", /requires the OpenAI Responses wire/],
+        ["genai", "responses", /requires the chat or anthropic wire/],
+    ])("bridge %s on wire %s is refused when the gateway is built", async (bridge, wire, pattern) => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        vi.spyOn(client, "refreshGatewayListing").mockResolvedValue(undefined);
+        await expect(client.prepareProvider({
+            providerId: "openai",
+            apiType: wire === "anthropic" ? "anthropic" : "openai",
+            baseUrl: "https://gw.example/v1",
+            headers: {},
+            _meta: {wire_api: wire === "anthropic" ? undefined : wire, bridge},
+        } as never)).rejects.toThrow(pattern);
+    });
+
+    it.each([
+        ["native", "responses"],
+        ["genai", "chat"],
+        ["rig", "chat"],
+    ])("bridge %s on wire %s is accepted", async (bridge, wire) => {
+        const fixture = createCodexMockTestFixture();
+        const client = fixture.getCodexAcpClient();
+        vi.spyOn(client, "refreshGatewayListing").mockResolvedValue(undefined);
+        const prepared = await client.prepareProvider({
+            providerId: "openai",
+            apiType: "openai",
+            baseUrl: "https://gw.example/v1",
+            headers: {},
+            _meta: {wire_api: wire, bridge},
+        } as never);
+        expect(prepared.config.experimental_bridge ?? "rig").toBe(bridge);
+    });
+});

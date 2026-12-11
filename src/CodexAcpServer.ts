@@ -292,6 +292,10 @@ export interface SessionState extends SessionIndexTitleState {
     authConfigured: boolean;
     authProvider: string | null;
     diskThinkingOff?: ReadonlySet<string> | undefined;
+    /** The client's provider-config generation this session's view
+     * (`diskThinkingOff`, the cached provider definition) was built at; a
+     * mismatch means the view is stale and must be re-read before use. */
+    providerViewGeneration?: number;
     clearReasoningEffort?: boolean;
     cwd: string;
     additionalDirectories: string[];
@@ -1474,6 +1478,7 @@ export class CodexAcpServer {
             authConfigured: authState.authConfigured,
             authProvider: authProvider,
             diskThinkingOff: await this.runWithProcessCheck(() => this.codexAcpClient.readDiskThinkingOff(authProvider, request.cwd)),
+            providerViewGeneration: this.codexAcpClient.providerConfigGenerationNow(),
             cwd: request.cwd,
             additionalDirectories: sessionMetadata.additionalDirectories,
             mcpServers: requestedMcpServers,
@@ -2964,6 +2969,7 @@ export class CodexAcpServer {
     }
 
     private async applySessionConfigOption(sessionState: SessionState, params: acp.SetSessionConfigOptionRequest): Promise<void> {
+        await this.refreshSessionProviderView(sessionState);
         await this.updateSessionConfig(sessionState, async () => {
             switch (params.configId) {
                 case FAST_MODE_CONFIG_ID:
@@ -3189,6 +3195,31 @@ export class CodexAcpServer {
     }
 
     /**
+     * (2026-12-06 review round 5) Re-reads the session's provider view when the
+     * client dropped its cached definitions since the view was built — a config
+     * write, a reload, a routing change. Without this, an existing session kept
+     * its pre-write `diskThinkingOff` and its pre-checks fell back to
+     * "unknown" (a conflict that refused before the write passed after it).
+     * Callers on the request path await this before deciding.
+     */
+    private async refreshSessionProviderView(sessionState: SessionState): Promise<void> {
+        const now = this.codexAcpClient.providerConfigGenerationNow();
+        // Nothing to refresh when the view is current, or when the session's
+        // provider is an in-memory definition that cannot go stale — the
+        // refresh is an engine round trip and must not delay the turn.
+        if (sessionState.providerViewGeneration === now) return;
+        if (!this.codexAcpClient.providerViewIsEngineSide(sessionState.authProvider)) {
+            sessionState.providerViewGeneration = now;
+            return;
+        }
+        const provider = sessionState.authProvider;
+        await this.codexAcpClient.effectiveProviderConfig(provider, sessionState.cwd);
+        sessionState.diskThinkingOff = await this.runWithProcessCheck(() =>
+            this.codexAcpClient.readDiskThinkingOff(provider, sessionState.cwd));
+        sessionState.providerViewGeneration = now;
+    }
+
+    /**
      * Whether an off intent (the deployment's pin, or a session's explicit off
      * carried across a model switch) applies to `model` on this route:
      * everywhere except a route that *refuses* to be turned off. The tier
@@ -3215,6 +3246,7 @@ export class CodexAcpServer {
         // config.toml is recognised as a rig Chat route / refusal source.
         await client.effectiveProviderConfig(provider, sessionState.cwd);
         const diskThinkingOff = await client.readDiskThinkingOff(provider, sessionState.cwd);
+        sessionState.providerViewGeneration = client.providerConfigGenerationNow();
         await this.updateSessionConfig(sessionState, () => {
             const {model, effort} = ModelId.fromString(sessionState.currentModelId);
             sessionState.authProvider = provider;
@@ -3292,6 +3324,7 @@ export class CodexAcpServer {
 
     async unstable_setSessionModel(params: LegacySetSessionModelRequest): Promise<LegacySetSessionModelResponse> {
         this.assertInstructionsReady(params.sessionId);
+        await this.refreshSessionProviderView(this.getSessionState(params.sessionId));
         logger.log("Set session model requested", {
             sessionId: params.sessionId,
             modelId: params.modelId
@@ -3965,6 +3998,7 @@ export class CodexAcpServer {
             authConfigured: authState.authConfigured,
             authProvider: authProvider,
             diskThinkingOff: await this.runWithProcessCheck(() => this.codexAcpClient.readDiskThinkingOff(authProvider, request.cwd)),
+            providerViewGeneration: this.codexAcpClient.providerConfigGenerationNow(),
             cwd: request.cwd,
             additionalDirectories: sessionMetadata.additionalDirectories,
             mcpServers: requestedMcpServers,
@@ -5569,6 +5603,7 @@ export class CodexAcpServer {
                 return cancelledPromptResponse();
             }
 
+            await this.refreshSessionProviderView(sessionState);
             const modelId = this.effectiveTurnEffort(sessionState);
             const modelLacksReasoning = sessionState.supportedReasoningEfforts.length > 0
                 && sessionState.supportedReasoningEfforts.every(e => e.reasoningEffort === "none");
