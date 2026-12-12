@@ -49,7 +49,8 @@ export interface ThinkingConfig {
     thinking_effort_style?: ThinkingEffortStyle;
     /** Overrides the engine's automatic inline-`<think>` handling (a template
      * that prefills the bare opening tag, so the content starts inside the
-     * thinking): `true` forces the split, `false` disables it. Unset, the
+     * thinking): `true` forces the split, `false` turns every automatic
+     * split (prefilled or explicit tag) and the learning off. Unset, the
      * engine learns from the deployment's own streams — the first response
      * with a provider + model + thinking setting passes through, later ones
      * split the thinking from the answer. */
