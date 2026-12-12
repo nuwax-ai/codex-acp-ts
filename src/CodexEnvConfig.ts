@@ -178,6 +178,8 @@ export interface EnvGatewayConfig {
         reasoning_can_disable?: boolean;
         /** How a positive tier is spelled on the Anthropic wire. */
         thinking_effort_style?: ThinkingEffortStyle;
+        /** Overrides the engine's automatic inline-`<think>` handling. */
+        thinking_inline?: boolean;
     };
     /** The deployment's intent (`default_effort` / `force_off`), merged with the legacy variables. */
     intent: {

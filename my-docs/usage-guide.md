@@ -167,7 +167,7 @@ export NUWAX_THINKING_CONFIG='{"default_effort":"high","reasoning_effort_levels"
 | `reasoning_effort_levels` | 档位数组,如 `["low","high"]` | 允许哪些档位(rig Chat / Anthropic 线)。**只校验,不选**:选了表外档位在**请求发出前**报错;声明后宿主的档位选项就是这张表。模型在引擎目录里且目录档位更宽时,只宣传**交集**(选不了的档位不该出现在菜单里);不会发明目录没有的档位 |
 | `reasoning_can_disable` | `true` / `false` | `false` = 显式关思考在请求前被拒(须同时给 `reasoning_effort_levels`);`true` = 只说能关、不指明写法,关思考仍按下面的决策走(没声明 `thinking_off` 就是省略 + 提示) |
 | `thinking_off` | `{"<精确模型ID>":"chat_template_kwargs"}` 或 `{"<精确模型ID>":"none"}` | **仅 Chat 线**。关思考怎么写:模板开关(`chat_template_kwargs.enable_thinking=false`,vLLM/sglang/Qwen 模板)或 OpenAI 写法(`reasoning_effort:"none"`)。`{}` = 显式清除下层配置里的整张映射 |
-| `thinking_inline` | `true` / `false`(默认 `false`) | **仅 Chat 线**。部署的模板预填裸 `<think>`(vLLM/SGLang Qwen 模板且未开 reasoning parser)时设 `true`:开头到 `</think>` 的内容拆成 thinking 块,不再混在普通消息里。**不预填的部署不要设**(否则首句会被当成思考)。流里显式的 `<think>` 标签无论是否声明都会拆分。Qwen4 在 m10092 上思考开时就是这种流(实测)。 |
+| `thinking_inline` | `true` / `false` / 不填 | **仅 Chat 线，覆盖项，平时不用填**。部署的模板预填裸 `<think>`（vLLM/SGLang Qwen 模板且未开 reasoning parser）时，思考会以普通 content 到达。**不填=自动**：引擎从同一部署+模型+思考设置的流里学习——每个会话的首个响应原样显示（思考仍在消息里），之后的响应自动把思考放进 thinking 块。`true` 强制从首个响应起就拆；`false` 关闭（部署行为不稳定、出现误拆时用）。 |
 | `thinking_effort_style` | `"adaptive"` / `"output_config"` | **仅 Anthropic 线**。正档位怎么写:`adaptive` = `thinking:adaptive` + `output_config.effort`(MiMo、MiniMax 实测只认这种);`output_config` = 只发 `output_config.effort`(GLM-5.3 实测只认这种;不设时的默认) |
 
 **规则**
@@ -877,7 +877,7 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 提示 binary is not installed | 已设 `NUWAX_HARNESS_CACHE_DIR` 时,用**同一个值**运行一次 `nuwax-harness --version` 触发下载;未设时运行一次 `nuwax-harness --version`,或设 `NUWAX_PATH` 指向已有二进制,或设 `NUWAX_HARNESS_CACHE_DIR` 指向安装期与运行期共享的缓存根目录 |
 | 平台报 effort 取值不支持 / 不支持关闭思考 | 什么都不设时请求不带 effort 字段(由模型侧走自身默认)。要固定档位或声明档位,用 `NUWAX_THINKING_CONFIG`(`default_effort` / `reasoning_effort_levels`,见 §1.3):选了表外档位在**请求发出前**报错(点名缺哪个档位),不再被网关静默映射(直连官方端点也可能不校验,实测对 `medium`/`minimal`/`ultra` 一律 200,所以 200 不代表档位被采纳)。显式给的 `default_effort` 不在档位表里,JSON 本身在启动期报错,不代为替换——静默改写比报错更糟 |
 | 宿主的档位选项是空的 / 选档位报 Invalid params | 适配器 ≥1.2.73 起,环境网关的模型也会出现在模型列表里并带上 `reasoning_effort_levels` 声明的档位;旧版本对不在引擎目录里的网关模型不宣传档位。升级适配器,或在 JSON 里声明 `reasoning_effort_levels` |
-| 普通消息里看到了 thinking 内容,而不是在 thinking 块里 | 部署的模板把思考以普通 content 发出(预填裸 `<think>`,直到 `</think>`)。在 `NUWAX_THINKING_CONFIG` 里加 `"thinking_inline":true`(仅 Chat 线);不预填的部署不要加 |
+| 普通消息里看到了 thinking 内容,而不是在 thinking 块里 | 部署的模板把思考以普通 content 发出(预填裸 `<think>`,直到 `</think>`)。**每个会话的首个响应是这样是正常的**——引擎在观察这个流,同一部署+模型+思考设置的后续响应会自动把思考放进 thinking 块。若之后仍然如此:① 让部署方开 reasoning parser(vLLM/SGLang `--reasoning-parser`),线上直接是 `reasoning_content`,根治;② 或在 `NUWAX_THINKING_CONFIG` 里加 `"thinking_inline":true` 强制从首个响应起拆分 |
 | 宿主里看不到工具调用 | ① 子代理(spawnAgent)内部的工具调用默认不转发给宿主:宿主声明 subagent 能力(v2 或 `session.subagents`)才会收到子会话的工具调用;不声明时只看到根线程上的 `spawnAgent` 这一个工具调用。② `update_plan` / `request_user_input` 不走 tool_call:分别是 plan 更新与 elicitation。③ `reasoning` 块不是工具 |
 | 选了"关思考"但模型仍在思考 / 收到"本轮使用厂商默认"提示 | 当前路由没声明关的写法,引擎省略了开关(不猜),由部署默认决定。Chat 线在 `thinking_off` 里按精确模型 ID 声明写法;Anthropic 线固定发 `thinking:{type:"disabled"}`,网关拒绝的模型用 `reasoning_can_disable:false` 让它请求前拒绝 |
 | `providers/set` 报 "... is implemented by the rig bridge only" | 请求的 `_meta.bridge`(或环境的 `NUWAX_BRIDGE`)是 genai/native,而 `thinking_off` / `thinking_effort_style` 只有 rig 桥实现;字段校验按**最终**的 wire + bridge 进行 |

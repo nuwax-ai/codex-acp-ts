@@ -47,9 +47,12 @@ export interface ThinkingConfig {
     thinking_off?: Record<string, ThinkingOffMechanism>;
     /** How a positive tier is spelled on the Anthropic wire. */
     thinking_effort_style?: ThinkingEffortStyle;
-    /** The deployment's template prefills a bare `<think>` (vLLM/SGLang Qwen
-     * templates without a reasoning parser); the engine's Chat bridge splits
-     * the inline thinking out of the content. Opt-in per deployment. */
+    /** Overrides the engine's automatic inline-`<think>` handling (a template
+     * that prefills the bare opening tag, so the content starts inside the
+     * thinking): `true` forces the split, `false` disables it. Unset, the
+     * engine learns from the deployment's own streams — the first response
+     * with a provider + model + thinking setting passes through, later ones
+     * split the thinking from the answer. */
     thinking_inline?: boolean;
 }
 
