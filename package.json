@@ -70,7 +70,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "~2.4.0",
-    "@nuwax-ai/nuwax-harness": "0.18.85",
+    "@nuwax-ai/nuwax-harness": "0.18.87",
     "diff": "^9.0.0",
     "open": "^11.0.1",
     "vscode-jsonrpc": "^9.0.1",
