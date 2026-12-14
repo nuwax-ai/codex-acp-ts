@@ -50,7 +50,8 @@ ACP 宿主 ──stdio──> nuwax-harness-acp-ts 适配器 ──JSON-RPC─�
 
 **思考行为(`NUWAX_THINKING_CONFIG`、`thinking_effort_style`、关思考的省略回退与
 "本轮使用厂商默认"提示、Chat 线内联 `<think>` 自动拆分)需要引擎 ≥0.18.87 且适配器 ≥1.2.73**
-(适配器 1.2.73 锁定引擎 0.18.87)。更早的版本不认识这些字段:旧引擎会静默忽略,请先升级;旧的
+(当前 1.2.74 锁定引擎 0.18.88;1.2.74 起所带的引擎修复了"从 SSH/服务启动时 Windows
+沙箱内 PowerShell 起不来")。更早的版本不认识这些字段:旧引擎会静默忽略,请先升级;旧的
 单用途变量(`NUWAX_MODEL_REASONING_EFFORT` / `NUWAX_REASONING_EFFORT_LEVELS` /
 `NUWAX_DISABLE_THINKING`)仍然可用,行为见各表的"旧变量"行。
 
