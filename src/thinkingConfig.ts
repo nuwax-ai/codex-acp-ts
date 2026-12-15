@@ -172,9 +172,6 @@ export function parseThinkingConfig(raw: string): ThinkingConfig {
             fail(".thinking_off", "conflicts with reasoning_can_disable = false: a mechanism to turn thinking off on a deployment that cannot be turned off");
         }
         // (an empty `thinking_off: {}` names no mechanism and does not conflict)
-        if (config.reasoning_effort_levels === undefined) {
-            fail(".reasoning_can_disable", "false needs reasoning_effort_levels: the gate that consults it runs only when tiers are declared");
-        }
     }
     const levelsForDefault = config.reasoning_effort_levels ?? undefined;
     if (config.default_effort && config.default_effort !== "none" && config.default_effort !== "vendor_default"

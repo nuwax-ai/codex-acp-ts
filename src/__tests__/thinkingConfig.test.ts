@@ -68,7 +68,6 @@ describe("NUWAX_THINKING_CONFIG (plan 2026-12-06)", () => {
         ['{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"force_off":true}', ".force_off", "cannot be turned off"],
         ['{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"default_effort":"none"}', ".default_effort", "cannot be turned off"],
         ['{"reasoning_can_disable":false,"reasoning_effort_levels":["low"],"thinking_off":{"m":"none"}}', ".thinking_off", "cannot be turned off"],
-        ['{"reasoning_can_disable":false}', ".reasoning_can_disable", "needs reasoning_effort_levels"],
         ['{"default_effort":"high","reasoning_effort_levels":["low"]}', ".default_effort", "not in reasoning_effort_levels"],
         ['{"force_off":true,"default_effort":"high"}', ".default_effort", "pinned to off"],
     ])("refuses the cross-field conflict in %s", (raw, path, detail) => {
@@ -89,6 +88,10 @@ describe("NUWAX_THINKING_CONFIG (plan 2026-12-06)", () => {
             '{"force_off":true,"default_effort":"vendor_default"}',
             '{"force_off":true}',
             '{"reasoning_can_disable":false,"reasoning_effort_levels":["low","high"]}',
+            // `false` stands alone: the engine's off decision reads it on every
+            // wire whether or not tiers are declared, so no tier list is needed.
+            '{"reasoning_can_disable":false}',
+            '{"reasoning_can_disable":false,"thinking_off":{}}',
             '{"default_effort":"none","reasoning_effort_levels":["low"]}',
         ]) {
             expect(() => parseThinkingConfig(raw)).not.toThrow();
