@@ -1234,6 +1234,15 @@ export class CodexAcpClient {
                 baseUrl: this.gatewayConfig.config.base_url,
             }
             : this.getNativeProviderConfig();
+        // Fork (2026-12-14): a deployment that pins reasoning off pins the main
+        // thread in the engine too, not only the auxiliary ones (TitleGenerator
+        // and PromptSuggestionGenerator already did this). Until now the main
+        // thread relied on every `turn/start` carrying `effort: none`, which
+        // leaves an in-turn settings update, a role override and a sub-agent
+        // free to turn thinking back on. The lock is the engine's
+        // `model_reasoning_force_off`; a thread started without it is simply
+        // not pinned, so a later thread on an unpinned deployment starts clean.
+        const pinned = this.deploymentIntent()?.force_off === true;
         logger.log("Creating session config", {
             projectPath,
             overrideActive: this.gatewayConfig !== null,
@@ -1244,6 +1253,7 @@ export class CodexAcpClient {
         const mergedConfig = {
             ...disableUnsupportedSkills(forceGitRootTurnDiffPaths(mergeGatewayConfig(this.config, this.gatewayConfig))),
             ...this.getEnvContextWindowConfig(),
+            ...(pinned ? {model_reasoning_force_off: true} : {}),
             projects: Object.fromEntries(sessionRoots.map(root => [root, {
                 trust_level: "trusted",
             }])),

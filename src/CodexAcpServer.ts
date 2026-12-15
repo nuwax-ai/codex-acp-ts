@@ -3291,13 +3291,10 @@ export class CodexAcpServer {
         // Fork (2026-11-10): turning thinking off on a model that cannot is a
         // configuration error, not a request-time surprise. Fail here, where
         // the model and the operator's intent are both known, and name the knob
-        // to fix — the engine's tier gate would otherwise reject the first
-        // request with a tier list and no hint about NUWAX_DISABLE_THINKING.
-        // Rig Chat: refuse only when the route *says* so (`reasoning_can_disable
-        // = false`); an unknown route is left to the engine, which may still
-        // send a verified `none` or fall back with a notice. Other wires keep
-        // the pre-existing rule: a model whose tier list has no `none` always
-        // thinks, and the operator's DISABLE_THINKING is a configuration error.
+        // to fix. The only adapter-side evidence that an off is impossible is
+        // the provider's explicit `reasoning_can_disable = false`, on every
+        // wire; what the engine does with an off it cannot encode (omit the
+        // parameter and report it, since 2026-12-14) is the engine's decision.
         if (effort === "none") {
             const decision = this.offDecision(sessionState, model.id);
             if (decision === OffDecision.Refused) {

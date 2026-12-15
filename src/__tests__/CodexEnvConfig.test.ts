@@ -47,6 +47,7 @@ const ENV_VARS = [
     "NUWAX_PROVIDER_ID",
     "NUWAX_PROVIDER_NAME",
     "NUWAX_DISABLE_THINKING",
+    "CODEX_DISABLE_THINKING",
     "NUWAX_MODEL_REASONING_EFFORT",
     "CODEX_MODEL_REASONING_EFFORT",
     "NUWAX_REASONING_EFFORT_LEVELS",
@@ -355,6 +356,28 @@ describe("NUWAX_* aliases for the ACP gateway variables", () => {
             expect(getEnvContextWindow()).toBe(1000000);
             expect(getEnvProviderId()).toBe("glm");
             expect(isThinkingDisabled()).toBe(true);
+        });
+    });
+
+    // (2026-12-14) The same two word lists as the engine's `parse_disable_thinking`.
+    it("reads the thinking switch words on both spellings, blank counting as unset", () => {
+        for (const word of ["1", "true", "yes", "on", "TRUE", " Yes "]) {
+            withEnv({"NUWAX_DISABLE_THINKING": word}, () => expect(isThinkingDisabled()).toBe(true));
+        }
+        for (const word of ["0", "false", "no", "off", "FALSE", " Off "]) {
+            withEnv({"CODEX_DISABLE_THINKING": word}, () => expect(isThinkingDisabled()).toBe(false));
+        }
+        withEnv({"NUWAX_DISABLE_THINKING": "   "}, () => expect(isThinkingDisabled()).toBe(false));
+    });
+
+    it("refuses a misspelled thinking switch naming the variable that was set", () => {
+        withEnv({"NUWAX_DISABLE_THINKING": "treu"}, () => {
+            expect(() => isThinkingDisabled()).toThrow(
+                'Invalid NUWAX_DISABLE_THINKING value "treu"; expected true/1/yes/on or false/0/no/off',
+            );
+        });
+        withEnv({"CODEX_DISABLE_THINKING": "enabled"}, () => {
+            expect(() => isThinkingDisabled()).toThrow('Invalid CODEX_DISABLE_THINKING value "enabled"');
         });
     });
 

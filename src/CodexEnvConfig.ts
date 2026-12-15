@@ -504,12 +504,25 @@ export function getEnvProviderId(): string {
     );
 }
 
-/** Returns true when CODEX_DISABLE_THINKING (alias NUWAX_DISABLE_THINKING) is truthy. */
+/** The words that switch thinking off and back on. The engine reads the same
+ * two lists (`parse_disable_thinking` in `codex-rs/utils/cli/src/config_override.rs`). */
+const DISABLE_THINKING_ON_WORDS: ReadonlySet<string> = new Set(["true", "1", "yes", "on"]);
+const DISABLE_THINKING_OFF_WORDS: ReadonlySet<string> = new Set(["false", "0", "no", "off"]);
+
+/**
+ * The legacy thinking switch: true when CODEX_DISABLE_THINKING (alias
+ * NUWAX_DISABLE_THINKING) says on, false when it says off or is unset.
+ * Case-insensitive. Any other value throws naming the variable that was set
+ * (2026-12-14, engine parity): a misspelling read as "off" would leave
+ * thinking on with no clue why.
+ */
 export function isThinkingDisabled(): boolean {
-    const raw = resolveEnvAlias(NUWAX_DISABLE_THINKING_ENV_VAR, CODEX_DISABLE_THINKING_ENV_VAR)
-        .value
-        ?.toLowerCase();
-    return raw === "true" || raw === "1" || raw === "yes" || raw === "on";
+    const {value, name} = resolveEnvAlias(NUWAX_DISABLE_THINKING_ENV_VAR, CODEX_DISABLE_THINKING_ENV_VAR);
+    if (value === undefined) return false;
+    const word = value.toLowerCase();
+    if (DISABLE_THINKING_ON_WORDS.has(word)) return true;
+    if (DISABLE_THINKING_OFF_WORDS.has(word)) return false;
+    throw new Error(`Invalid ${name} value "${value}"; expected true/1/yes/on or false/0/no/off`);
 }
 
 /**

@@ -22,6 +22,9 @@
  */
 const NUWAX_MODEL_REASONING_EFFORT_ENV_VAR = "NUWAX_MODEL_REASONING_EFFORT";
 
+/** The legacy thinking switch's name, spelled here for the same reason. */
+const NUWAX_DISABLE_THINKING_ENV_VAR = "NUWAX_DISABLE_THINKING";
+
 export const NUWAX_THINKING_CONFIG_ENV_VAR = "NUWAX_THINKING_CONFIG";
 
 /** Positive tiers plus the two intent words. Mirrors the engine's `EFFORT_WORDS`. */
@@ -293,31 +296,65 @@ export function mergeThinkingSources(
     if (cfg.thinking_effort_style !== undefined) provider.thinking_effort_style = cfg.thinking_effort_style;
     if (cfg.thinking_inline !== undefined) provider.thinking_inline = cfg.thinking_inline;
 
-    if (cfg.force_off && legacy.effort && legacy.effort.toLowerCase() !== "none") {
+    // (2026-12-14) One merge table with the engine's `merge_effort_intent`
+    // (`codex-rs/utils/cli/src/config_override.rs`); the rows live in
+    // `src/__tests__/fixtures/thinking-merge-cases.json` and its engine twin,
+    // which must stay identical. A pin — `force_off` from the object, or the
+    // legacy disable switch — wins over any effort, and a positive tier from
+    // another source against it is a conflict naming both.
+    const disable = legacy.disableThinking === true;
+    // The object said `false` in so many words and the switch says on: two
+    // explicit statements that disagree.
+    if (cfg.force_off === false && disable) {
         throw new Error(
-            `${NUWAX_MODEL_REASONING_EFFORT_ENV_VAR} = \`${legacy.effort}\` conflicts with ${NUWAX_THINKING_CONFIG_ENV_VAR}.force_off = true: `
-            + "the session is pinned to off; unset one of them",
+            `${NUWAX_DISABLE_THINKING_ENV_VAR} conflicts with ${NUWAX_THINKING_CONFIG_ENV_VAR}.force_off = false: `
+            + "the switch pins the whole run to off while the object says this deployment does not pin it; unset one of them",
         );
     }
-    if (cfg.default_effort && cfg.default_effort !== "vendor_default" && legacy.effort && legacy.effort.toLowerCase() !== cfg.default_effort && !cfg.force_off) {
+    const legacyEffort = legacy.effort ? legacy.effort.toLowerCase() : undefined;
+    const fromJson = cfg.force_off === true;
+    if (fromJson || disable) {
+        // Which source pins decides which one a conflict names.
+        const pin = fromJson ? `${NUWAX_THINKING_CONFIG_ENV_VAR}.force_off = true` : NUWAX_DISABLE_THINKING_ENV_VAR;
+        if (legacyEffort !== undefined && legacyEffort !== "none") {
+            throw new Error(
+                `${NUWAX_MODEL_REASONING_EFFORT_ENV_VAR} = \`${legacy.effort}\` conflicts with ${pin}: `
+                + "the session is pinned to off; unset one of them",
+            );
+        }
+        // The object's own contradictions with `force_off = true` are refused
+        // by its parser; against the switch they meet here.
+        if (cfg.default_effort && cfg.default_effort !== "none" && cfg.default_effort !== "vendor_default") {
+            throw new Error(
+                `${pin} conflicts with ${NUWAX_THINKING_CONFIG_ENV_VAR}.default_effort = \`${cfg.default_effort}\`: `
+                + "the session is pinned to off; unset one of them",
+            );
+        }
+        if (cfg.reasoning_can_disable === false) {
+            throw new Error(
+                `${pin} conflicts with ${NUWAX_THINKING_CONFIG_ENV_VAR}.reasoning_can_disable = false: `
+                + "the deployment cannot be turned off; unset one of them",
+            );
+        }
+        return {provider, intent: {default_effort: "none", force_off: true}};
+    }
+    if (cfg.default_effort && cfg.default_effort !== "vendor_default"
+        && legacyEffort !== undefined && legacyEffort !== cfg.default_effort) {
         throw new Error(
             `${NUWAX_MODEL_REASONING_EFFORT_ENV_VAR} = \`${legacy.effort}\` conflicts with ${NUWAX_THINKING_CONFIG_ENV_VAR}.default_effort = \`${cfg.default_effort}\`; unset one of them`,
         );
     }
     // (2026-12-06 review, parity with the engine's `merge_effort_intent`)
-    // `force_off`: the object's explicit value is the deployment's statement
-    // and wins over the legacy switch; absent, the legacy switch speaks.
+    // Not pinned: the object's explicit value is the deployment's statement;
+    // absent, the legacy switch speaks for itself.
     const forceOff = cfg.force_off ?? legacy.disableThinking;
     if (forceOff !== undefined) intent.force_off = forceOff;
     // `default_effort`: `vendor_default` means "this deployment states no
     // default", so an explicit legacy effort still stands — the engine keeps it
     // too. A named default replaces it; equal values are one setting.
-    const legacyEffort = legacy.effort ? legacy.effort.toLowerCase() : undefined;
-    const defaultEffort = forceOff
-        ? "none"
-        : cfg.default_effort === "vendor_default"
-            ? legacyEffort
-            : (cfg.default_effort ?? legacyEffort);
+    const defaultEffort = cfg.default_effort === "vendor_default"
+        ? legacyEffort
+        : (cfg.default_effort ?? legacyEffort);
     if (defaultEffort !== undefined && defaultEffort !== "vendor_default") intent.default_effort = defaultEffort;
     return {provider, intent};
 }

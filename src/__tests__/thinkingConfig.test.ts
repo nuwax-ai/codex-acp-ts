@@ -138,11 +138,19 @@ describe("NUWAX_THINKING_CONFIG × legacy merge parity with the engine", () => {
         ['{"default_effort":"vendor_default"}', {effort: "high"}, {default_effort: "high"}],
         ['{"default_effort":"low"}', {effort: "high"}, "conflict"],
         ['{"default_effort":"high"}', {effort: "high"}, {default_effort: "high"}],
-        ['{"force_off":false}', {disableThinking: true}, {force_off: false}],
         ['{"force_off":true}', {disableThinking: false}, {force_off: true, default_effort: "none"}],
         ['{}', {disableThinking: true}, {default_effort: "none", force_off: true}],
         ['{}', {effort: "low", disableThinking: false}, {default_effort: "low", force_off: false}],
         ['{"force_off":true}', {effort: "high"}, "conflict"],
+        // (2026-12-14) The switch is a second source of the same pin, with the
+        // engine's merge table: an explicit `false` in the object disagrees with
+        // it, and a positive default or a deployment that cannot be turned off
+        // against it is a conflict. Both sources are named.
+        ['{"force_off":false}', {disableThinking: true}, "conflict"],
+        ['{"default_effort":"high"}', {disableThinking: true}, "conflict"],
+        ['{"reasoning_can_disable":false,"reasoning_effort_levels":["low"]}', {disableThinking: true}, "conflict"],
+        ['{}', {effort: "high", disableThinking: true}, "conflict"],
+        ['{}', {effort: "none", disableThinking: true}, {default_effort: "none", force_off: true}],
     ])("%s + %j → %j", (json, legacy, expected) => {
         const config = parseThinkingConfig(json);
         if (expected === "conflict") {
@@ -150,6 +158,18 @@ describe("NUWAX_THINKING_CONFIG × legacy merge parity with the engine", () => {
             return;
         }
         expect(mergeThinkingSources(config, legacy).intent).toEqual(expected);
+    });
+
+    it("names the switch and the object when they disagree", () => {
+        expect(() => mergeThinkingSources(parseThinkingConfig('{"force_off":false}'), {disableThinking: true}))
+            .toThrow(/NUWAX_DISABLE_THINKING conflicts with NUWAX_THINKING_CONFIG\.force_off = false/);
+        expect(() => mergeThinkingSources(parseThinkingConfig('{"default_effort":"high"}'), {disableThinking: true}))
+            .toThrow(/NUWAX_DISABLE_THINKING conflicts with NUWAX_THINKING_CONFIG\.default_effort = `high`/);
+        expect(() => mergeThinkingSources(parseThinkingConfig('{"reasoning_can_disable":false,"reasoning_effort_levels":["low"]}'), {disableThinking: true}))
+            .toThrow(/NUWAX_DISABLE_THINKING conflicts with NUWAX_THINKING_CONFIG\.reasoning_can_disable = false/);
+        // A pin that comes from the switch alone names the switch, not the object's force_off.
+        expect(() => mergeThinkingSources(undefined, {effort: "high", disableThinking: true}))
+            .toThrow(/NUWAX_MODEL_REASONING_EFFORT = `high` conflicts with NUWAX_DISABLE_THINKING: the session is pinned to off/);
     });
 });
 

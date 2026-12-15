@@ -2,7 +2,7 @@
 
 import {startCodexConnection} from "./CodexJsonRpcConnection";
 import {resolveCodexBinaryPath} from "./resolveCodexBinary";
-import {childProcessEnv, NUWAX_MAX_OUTPUT_TOKENS_ENV_VAR, readGatewayConfigFromEnv, resolveEnvAlias} from "./CodexEnvConfig";
+import {childProcessEnv, isThinkingDisabled, NUWAX_MAX_OUTPUT_TOKENS_ENV_VAR, readGatewayConfigFromEnv, resolveEnvAlias} from "./CodexEnvConfig";
 import {CodexAcpServer, type CodexProcessState} from "./CodexAcpServer";
 import {createJsonStream} from "./StdUtils";
 import {isCodexAuthRequest} from "./CodexAuthMethod";
@@ -54,6 +54,10 @@ async function startAcpServer(): Promise<void> {
     // Fail fast on a malformed gateway configuration here, at boot, instead of leaving the
     // error to the first client connect (the gateway is also seeded per client in CodexAcpClient).
     readGatewayConfigFromEnv();
+    // ...and on a misspelled thinking switch (2026-12-14). Without a gateway
+    // the switch is read lazily per session, so this is the only place that
+    // fails at boot for every deployment shape.
+    isThinkingDisabled();
     const configString = resolveEnvAlias("NUWAX_CONFIG", "CODEX_CONFIG").value;
     const authRequestString = process.env["DEFAULT_AUTH_REQUEST"];
     const modelProvider = process.env["MODEL_PROVIDER"];

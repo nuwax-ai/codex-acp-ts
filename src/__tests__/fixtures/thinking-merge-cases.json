@@ -78,5 +78,83 @@
    "default_effort": "none",
    "force_off": true
   }
+ },
+ {
+  "note": "the disable switch alone: the intent is off, the same as force_off",
+  "json": "{}",
+  "legacy": {
+   "disableThinking": true
+  },
+  "intent": {
+   "default_effort": "none",
+   "force_off": true
+  }
+ },
+ {
+  "note": "the switch with force_off is one setting",
+  "json": "{\"force_off\":true}",
+  "legacy": {
+   "disableThinking": true
+  },
+  "intent": {
+   "default_effort": "none",
+   "force_off": true
+  }
+ },
+ {
+  "note": "an explicit force_off:false against the switch conflicts; both sources named",
+  "json": "{\"force_off\":false}",
+  "legacy": {
+   "disableThinking": true
+  },
+  "conflict": true
+ },
+ {
+  "note": "the switch against a different legacy effort conflicts",
+  "json": "{}",
+  "legacy": {
+   "effort": "high",
+   "disableThinking": true
+  },
+  "conflict": true
+ },
+ {
+  "note": "the switch with a legacy effort equal to none is consistent",
+  "json": "{}",
+  "legacy": {
+   "effort": "none",
+   "disableThinking": true
+  },
+  "intent": {
+   "default_effort": "none",
+   "force_off": true
+  }
+ },
+ {
+  "note": "the switch against a positive default conflicts instead of silently turning it into none",
+  "json": "{\"default_effort\":\"high\"}",
+  "legacy": {
+   "disableThinking": true
+  },
+  "conflict": true
+ },
+ {
+  "note": "the switch on a deployment that cannot be turned off conflicts",
+  "json": "{\"reasoning_can_disable\":false,\"reasoning_effort_levels\":[\"low\"]}",
+  "legacy": {
+   "disableThinking": true
+  },
+  "conflict": true
+ },
+ {
+  "note": "the switch set to off is not a statement: it neither pins nor cancels force_off",
+  "json": "{\"force_off\":true}",
+  "legacy": {
+   "disableThinking": false
+  },
+  "intent": {
+   "default_effort": "none",
+   "force_off": true
+  }
  }
 ]
