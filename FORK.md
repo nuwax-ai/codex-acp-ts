@@ -271,7 +271,7 @@ spellings. Both set to different values → startup error (split-brain guard).
 | Variable | Description |
 |---|---|
 | `NUWAX_API_PROTOCOL` | `openai` or `anthropic`. Default: `openai`. |
-| `NUWAX_BRIDGE` | `rig` / `native` / `genai`. Default: `rig`. |
+| `NUWAX_BRIDGE` | `rig` / `native`. Default: `rig`. |
 | `NUWAX_MODEL_CONTEXT_WINDOW` | Model context window in tokens. |
 | `NUWAX_MAX_OUTPUT_TOKENS` | Per-request output cap. |
 | `NUWAX_PROVIDER_ID` | Gateway provider ID. Default: `custom-gateway`. |

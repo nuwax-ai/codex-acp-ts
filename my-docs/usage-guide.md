@@ -133,7 +133,7 @@ provider 的模型",不会切端点。
 
 | 变量 | 说明 | 不设时 |
 | --- | --- | --- |
-| `NUWAX_BRIDGE` | `rig`(默认)/ `native` / `genai`。`native` 仅支持 Responses,`genai` 仅支持 chat/anthropic | `rig` |
+| `NUWAX_BRIDGE` | `rig`(默认)/ `native`。`native` 仅支持 Responses | `rig` |
 | `NUWAX_REQUEST_MAX_RETRIES` | 可选:HTTP 请求重试次数,`0` = 本层只发一次 | 4 |
 | `NUWAX_STREAM_MAX_RETRIES` | 可选:流恢复/采样重试预算,`0` = 禁用本层重试 | 5 |
 | `NUWAX_STREAM_IDLE_TIMEOUT_MS` | 可选:流空闲超时(毫秒),不是整轮总时限 | 300000 |
@@ -261,7 +261,6 @@ JSON 解析期报错;跨来源的在回合入口报错并点名两者——绝�
 | `reasoning_can_disable: false needs reasoning_effort_levels` | 档位门只在声明档位时运行 | 补档位表 |
 | `reasoning_effort_levels[i]: \`none\` is not an effort tier` | 把关闭词写进了档位表 | 用 `default_effort` / `reasoning_can_disable` 表达 |
 | `thinking_off applies to the chat wire only` / `thinking_inline applies to the chat wire only` / `thinking_effort_style applies to the anthropic wire only` | 字段配错协议族 | 对照 `NUWAX_API_PROTOCOL` / `NUWAX_WIRE_API` 删掉不适用的字段 |
-| `... is implemented by the rig bridge only` | 用了 `NUWAX_BRIDGE=native` / `genai` | 去掉桥变量或设为 `rig` |
 | `NUWAX_MODEL_REASONING_EFFORT = \`high\` conflicts with NUWAX_THINKING_CONFIG.default_effort = \`low\`` / `... conflicts with ...force_off = true` | 新旧变量同字段、值不同 | 只留一处(建议留 JSON) |
 | `NUWAX_REASONING_EFFORT_LEVELS (...) and NUWAX_THINKING_CONFIG.reasoning_effort_levels (...) disagree` / `NUWAX_THINKING_OFF_STYLE (...) and ...thinking_off (...) disagree` | 同上 | 同上 |
 | provider 字段无处附着 | 没有环境网关却把 provider 字段写进了 JSON | 把这些字段写进 config.toml 的 provider 表(§1.5),JSON 只留 `default_effort` / `force_off` |
@@ -491,7 +490,7 @@ nuwax-harness -c model_provider=mimo-responses   # 临时覆盖,不改任何文�
 | 原生 OpenAI Responses(直连 GPT 官方/中转站) | `responses` | `native` |
 
 `native` 是进程环境到达原生 Responses 传输的唯一方式,且只允许配 `responses`;
-`genai` 备用桥只支持 chat/anthropic。走原生时 `doctor` 显示 `bridge: native transport`。
+走原生时 `doctor` 显示 `bridge: native transport`。
 
 > 本表是 **CLI / config.toml 的取值**——`NUWAX_WIRE_API` 在这里支持全部三值
 > (含 `anthropic`)。**ACP 宿主的 env 不同**:`NUWAX_WIRE_API` 只接受
@@ -510,7 +509,7 @@ nuwax-harness -c model_provider=mimo-responses   # 临时覆盖,不改任何文�
 | 报 `NUWAX_MODEL_REASONING_EFFORT = ... conflicts with NUWAX_THINKING_CONFIG.default_effort = ...` | 旧变量与 JSON 的同一字段取值不同;二选一,或改成相同值 |
 | 401 / 鉴权失败 | Key 与基址不属于同一平台或套餐 |
 | unknown model / 模型不存在 | `NUWAX_MODEL` 拼写与平台不一致(注意大小写) |
-| bridge 相关报错 | `native` 只能配 Responses;`genai` 只能配 chat/anthropic |
+| bridge 相关报错 | `native` 只能配 Responses;已移除的 `genai` 值报 `Invalid ...; expected "rig" or "native"` |
 | 网关返回 413 / 请求体过大 | 先设 `NUWAX_REQUEST_IMAGE_MAX_BYTES`(整请求图片预算,默认 20 MiB),再考虑 `NUWAX_IMAGE_MAX_BYTES`(单图);输出、文本、工具 schema 与图片都占请求体 |
 | 工具截图被省略(`[omitted N image(s): …]`) | 命中工具输出图片入口限额:按需调大 `NUWAX_IMAGE_ENTRY_MAX_TOTAL_BYTES` / `NUWAX_IMAGE_ENTRY_MAX_BYTES` / `NUWAX_IMAGE_MAX_COUNT`(见 §1.3);长页截图建议分段截,而不是无限调大 |
 | 抓包看到 `chatgpt.com` / 日志出现本机 hostname 与 `installation_id` | 这是 OpenAI 第一方出站总闸被打开了。检查是否误设 `NUWAX_OPENAI_EGRESS`(默认关闭,且只有 `1` 是有效值) |
@@ -713,7 +712,7 @@ JSON 在宿主 env 里是一个**字符串**(引号要转义),引擎与适配器
 | `NUWAX_API_KEY` | 该端点的 Key。建议只设这一个,避免与其他 Key 串用 | 无 |
 | `NUWAX_API_PROTOCOL` | 协议族:`openai` 或 `anthropic` | `openai` |
 | `NUWAX_WIRE_API` | OpenAI 族内的 wire:`chat` 或 `responses`。**Anthropic 协议时不要设置**(由 `NUWAX_API_PROTOCOL=anthropic` 选择);不设时默认 `chat`(1.2.47 起,多数国内网关的 Chat 实现比 Responses 完整) | `chat`(`NUWAX_BRIDGE=native` 时为 `responses`) |
-| `NUWAX_BRIDGE` | 传输桥:`rig`、`native`、`genai`。`native` 仅支持 OpenAI Responses;`genai` 仅支持 chat/anthropic;单独设置而不设 base URL 会报错 | `rig` |
+| `NUWAX_BRIDGE` | 传输桥:`rig`、`native`。`native` 仅支持 OpenAI Responses;单独设置而不设 base URL 会报错 | `rig` |
 | `NUWAX_MODEL` | 平台的实际模型 ID。网关激活时会覆盖默认模型 | 无 |
 | `NUWAX_MODEL_CONTEXT_WINDOW` | 模型真实上下文窗口(token 数,正整数)。强烈建议按平台规格填写,本地预算与压缩依赖它 | 无 |
 | `NUWAX_MAX_OUTPUT_TOKENS` | 每次生成的输出上限(正整数,不是上下文窗口)。CLI 与 ACP 两侧同名同义,一处配置两侧通用;非法值会在适配器启动时报错 | 不设 |
@@ -956,7 +955,6 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 普通消息里看到了 thinking 内容,而不是在 thinking 块里 | 部署的模板把思考以普通 content 发出(预填裸 `<think>`,直到 `</think>`)。**每个会话的首个响应是这样是正常的**——引擎在观察这个流,同一部署+模型+思考设置的后续响应会自动把思考放进 thinking 块。若之后仍然如此:① 让部署方开 reasoning parser(vLLM/SGLang `--reasoning-parser`),线上直接是 `reasoning_content`,根治;② 或在 `NUWAX_THINKING_CONFIG` 里加 `"thinking_inline":true` 强制从首个响应起拆分。反过来,若某部署被误拆(回答整段进了 thinking),加 `"thinking_inline":false` 全部关闭 |
 | 宿主里看不到工具调用 | ① 子代理(spawnAgent)内部的工具调用默认不转发给宿主:宿主声明 subagent 能力(v2 或 `session.subagents`)才会收到子会话的工具调用;不声明时只看到根线程上的 `spawnAgent` 这一个工具调用。② `update_plan` / `request_user_input` 不走 tool_call:分别是 plan 更新与 elicitation。③ `reasoning` 块不是工具 |
 | 选了"关思考"但模型仍在思考 / 收到"本轮使用厂商默认"提示 | 当前路由没声明关的写法,引擎省略了开关(不猜),由部署默认决定。Chat 线在 `thinking_off` 里按精确模型 ID 声明写法;Anthropic 线固定发 `thinking:{type:"disabled"}`,网关拒绝的模型用 `reasoning_can_disable:false` 让它请求前拒绝 |
-| `providers/set` 报 "... is implemented by the rig bridge only" | 请求的 `_meta.bridge`(或环境的 `NUWAX_BRIDGE`)是 genai/native,而 `thinking_off` / `thinking_effort_style` 只有 rig 桥实现;字段校验按**最终**的 wire + bridge 进行 |
 | 宿主 `providers/set` 到另一个地址后,档位/写法变了 | 这是设计:另一个地址 = 另一个部署,目标部署没下发就不继承任何旧 thinking 字段或默认值。同一地址的 `providers/set` 会保留 provider 已声明的 thinking 字段 |
 | 改档位报 "This deployment pins thinking off" | 部署下发了 `force_off=true`,会话被钉在关思考;要改档位需改部署配置 |
 | 401 / 鉴权失败 | Key 与基址不属于同一平台或套餐;只设一把 Key,避免串用 |
@@ -967,7 +965,7 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | 上下文窗口耗尽报错 "ran out of room in the model's context window" | 1.2.25 起(内置引擎 0.18.25)该场景会**自动压缩后重试**,正常使用不应再见到该错误;若仍出现,见第一部分 §1.7 同名行 |
 | 大窗口会话切到小窗口模型后卡住 / 报超窗 | 内置引擎 0.18.30 起由**迁移压缩**自动处理(宿主侧无需任何配置);若仍出现,见第一部分 §1.7 同名行 |
 | 上下文裁剪异常 | 上下文窗口变量未设或与实际不符;输出、文本和图片都占窗口 |
-| bridge 相关报错 | `native` 只能配 Responses;`genai` 只能配 chat/anthropic;单独设 bridge 不设 base URL 会报错 |
+| bridge 相关报错 | `native` 只能配 Responses;已移除的 `genai` 值报 `Invalid ...; expected "rig" or "native"`;单独设 bridge 不设 base URL 会报错 |
 | 宿主发送了 `providers/set` 或显式 `authenticate` | 路由与凭据按优先级**替换**环境网关;thinking 字段按部署处理:"同一部署"= 同一地址 + 同一 wire + 同一**有效**桥(省略 = rig),同部署保留 provider 已声明的,否则不继承;`_meta.bridge` 可显式指定桥。想继续用部署环境,不要让宿主主动改登录方式 |
 | 日志排查 | 设 `APP_SERVER_LOGS=<目录>`(或 `NUWAX_LOG_DIR=<目录>`)后重试,查 `engine.<日期>.log`(引擎行为,含 tracing 文本)与 `app-server.<日期>.log`(适配器收发字节数)。引擎日志不由 `RUST_LOG` 以外的开关控制;不想要可设 `NUWAX_LOG_ENGINE_STDERR=0`。发出去前先过一遍内容,引擎日志含工作区信息 |
 
@@ -1012,7 +1010,7 @@ ACP 是 stdio 协议:由宿主负责启动适配器进程。**环境变量必须
 | `NUWAX_WIRE_API` | 两侧(网关) | `chat`/`responses`/`anthropic`(ACP 拆协议族另设) | 必填 / ACP `chat`(`native` 桥 `responses`) |
 | `NUWAX_API_KEY` | 两侧(网关) | 端点 Key | 必填 |
 | `NUWAX_MODEL` | 两侧(网关) | 平台模型 ID | 必填 |
-| `NUWAX_BRIDGE` | 两侧(网关) | `rig`/`native`/`genai` | `rig` |
+| `NUWAX_BRIDGE` | 两侧(网关) | `rig`/`native` | `rig` |
 | `NUWAX_API_PROTOCOL` | ACP | `openai`/`anthropic` | `openai` |
 | `NUWAX_PROVIDER_ID` / `NUWAX_PROVIDER_NAME` | ACP | 网关 provider 的 ID / 展示名 | `custom-gateway` / 回退模型名 |
 | `NUWAX_MAX_OUTPUT_TOKENS` | 两侧 | 单次输出上限 | 不设 |

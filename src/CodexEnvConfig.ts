@@ -152,7 +152,7 @@ export type EnvWireApi = "responses" | "chat";
 export type GatewayWireApi = EnvWireApi | "anthropic";
 
 /** Transport selected for the environment-owned gateway; omitted preserves Codex's default. */
-export type EnvBridge = "rig" | "native" | "genai";
+export type EnvBridge = "rig" | "native";
 
 /** Well-known provider id used by the auto-configured gateway. */
 export const CUSTOM_GATEWAY_ID = "custom-gateway";
@@ -212,21 +212,15 @@ export function noGatewayThinkingIntent(): {default_effort?: string; force_off?:
 
 /**
  * The wire a bridge can serve (fork 2026-12-06 review round 5): `native` is a
- * Responses-transport selection, `genai` serves chat/anthropic only, `rig`
- * serves all three. Shared by the environment gateway and `providers/set` so a
- * combination the engine would refuse at the first request is refused when the
- * gateway is built, naming both.
+ * Responses-transport selection; `rig` serves all three wires. Shared by the
+ * environment gateway and `providers/set` so a combination the engine would
+ * refuse at the first request is refused when the gateway is built, naming both.
  */
 export function checkWireBridgeCombination(wireApi: string, bridge: string | undefined, source: {bridge: string; wire?: string}): void {
     if (bridge === undefined || bridge === "rig") return;
     if (bridge === "native" && wireApi !== "responses") {
         throw new Error(
             `${source.bridge} = "native" requires the OpenAI Responses wire; the chat and anthropic wires are only served by a model bridge`,
-        );
-    }
-    if (bridge === "genai" && wireApi === "responses") {
-        throw new Error(
-            `${source.bridge} = "genai" requires the chat or anthropic wire; responses is unsupported`,
         );
     }
 }
@@ -307,14 +301,8 @@ export function readGatewayConfigFromEnv(): EnvGatewayConfig | null {
                 `${THINKING_OFF_SPELLINGS} apply to the chat wire only; this gateway uses "${wireApi}".`,
             );
         }
-        if (bridge === "genai" || bridge === "native") {
-            throw new Error(
-                `${THINKING_OFF_SPELLINGS} are implemented by the rig bridge only; `
-                + `unset ${NUWAX_BRIDGE_ENV_VAR} or set it to "rig".`,
-            );
-        }
     }
-    checkThinkingFieldsAgainstWire(merged.provider, wireApi, bridge, NUWAX_THINKING_CONFIG_ENV_VAR);
+    checkThinkingFieldsAgainstWire(merged.provider, wireApi, NUWAX_THINKING_CONFIG_ENV_VAR);
 
     logger.log("Auto-configured gateway from env", {
         baseUrlConfigured: true,
@@ -644,6 +632,6 @@ function parseEnvWireApi(
 /** Either spelling owns this gateway; the NUWAX alias is consumed and stripped before the engine sees it. */
 function parseEnvBridge(raw: ResolvedEnvVar): EnvBridge | undefined {
     if (raw.value === undefined) return undefined;
-    if (raw.value === "rig" || raw.value === "native" || raw.value === "genai") return raw.value;
-    throw new Error(`Invalid ${raw.name}; expected "rig", "native", or "genai".`);
+    if (raw.value === "rig" || raw.value === "native") return raw.value;
+    throw new Error(`Invalid ${raw.name}; expected "rig" or "native".`);
 }

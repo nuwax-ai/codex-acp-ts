@@ -31,8 +31,6 @@ describe("environment gateway bridge routing", () => {
         ["rig", "openai", "chat"],
         ["rig", "anthropic", "anthropic"],
         ["native", "openai", "responses"],
-        ["genai", "openai", "chat"],
-        ["genai", "anthropic", "anthropic"],
     ])("keeps %s/%s/%s through initialize, environment authorization and thread/start", async (bridge, protocol, wire) => {
         vi.stubEnv("CODEX_BRIDGE", bridge);
         vi.stubEnv("CODEX_API_PROTOCOL", protocol);
@@ -75,7 +73,6 @@ describe("environment gateway bridge routing", () => {
     it.each([
         [undefined, "chat"],
         ["rig", "chat"],
-        ["genai", "chat"],
         ["native", "responses"],
     ])("defaults the OpenAI wire from the bridge (%s -> %s)", (bridge, wire) => {
         vi.stubEnv("CODEX_BASE_URL", "https://gateway.example/v1");
@@ -120,8 +117,6 @@ describe("environment gateway bridge routing", () => {
         ["rig", "openai", "chat"],
         ["rig", "anthropic", "anthropic"],
         ["native", "openai", "responses"],
-        ["genai", "openai", "chat"],
-        ["genai", "anthropic", "anthropic"],
     ])("keeps environment gateway credentials and bridge in hidden title sampling: %s/%s/%s", async (bridge, protocol, wire) => {
         vi.stubEnv("CODEX_BRIDGE", bridge);
         vi.stubEnv("CODEX_API_PROTOCOL", protocol);

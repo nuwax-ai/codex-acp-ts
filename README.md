@@ -92,7 +92,6 @@ ACP provider extension. `CODEX_API_PROTOCOL=openai` (the default) accepts `CODEX
 | --- | --- |
 | `rig` | Responses, Chat Completions, Anthropic Messages |
 | `native` | OpenAI Responses |
-| `genai` | Chat Completions, Anthropic Messages |
 
 When omitted, the adapter leaves `experimental_bridge` unset so the selected Codex binary keeps its default. A bridge without `NUWAX_BASE_URL`, an unknown value, or an unsupported bridge/wire combination fails at startup. `NUWAX_BRIDGE` and the legacy `CODEX_BRIDGE` are one switch: whichever spelling is set configures this gateway, never a second one. The environment gateway is already authorized, so it does not require an explicit `authenticate` call. An explicit ACP `providers/set` or any `authenticate` request (API key, ChatGPT, or gateway) replaces or clears the environment gateway, including its bridge selection and credentials.
 

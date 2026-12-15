@@ -57,7 +57,7 @@ just build-for-release
 | `NUWAX_WIRE_API` | `chat` / `responses` / `anthropic`,必须显式设置 |
 | `NUWAX_API_KEY` | 该端点的 Key,与上两项成组设置 |
 | `NUWAX_MODEL` | 平台模型 ID(完整启动组需要它) |
-| `NUWAX_BRIDGE` | 可选 `rig`(默认,可不设)/ `native` / `genai` |
+| `NUWAX_BRIDGE` | 可选 `rig`(默认,可不设)/ `native` |
 | `NUWAX_MAX_OUTPUT_TOKENS` | 可选:每次生成的输出上限(正整数,不是上下文窗口) |
 | `NUWAX_REQUEST_MAX_RETRIES` / `NUWAX_STREAM_MAX_RETRIES` / `NUWAX_STREAM_IDLE_TIMEOUT_MS` | 可选:请求/流重试与流空闲超时;必须随完整启动组使用,孤立设置报错 |
 
@@ -104,7 +104,7 @@ MAX_OUTPUT_TOKENS`)会从传给 app-server 子进程的环境里剥掉,因此引
 | `CODEX_BASE_URL` | 平台协议基址(设置即启用环境网关) |
 | `CODEX_API_PROTOCOL` | `openai`(默认)或 `anthropic` |
 | `CODEX_WIRE_API` | openai 族内 `responses` / `chat`;anthropic 时不设 |
-| `CODEX_BRIDGE` | `rig` / `native` / `genai`,默认 rig |
+| `CODEX_BRIDGE` | `rig` / `native`,默认 rig |
 | `CODEX_MODEL` | 平台模型 ID |
 | `CODEX_MODEL_CONTEXT_WINDOW` | 模型真实上下文窗口(token) |
 | `CODEX_API_KEY` | 平台 Key;取键链为 `NUWAX_API_KEY` > `CODEX_API_KEY` > `OPENAI_API_KEY` |
@@ -171,7 +171,7 @@ npm test
 | 适配器起不来,报 binary is not installed | 未设 `CODEX_PATH` 且缓存冷;跑一次 `nuwax-harness --version`,或设 `CODEX_PATH` |
 | `CODEX_PATH` 指向的二进制行为像旧版 | debug 产物过期,回 fork-nuwax-codex 重新 `cargo build -p codex-cli` |
 | 协议不匹配 / 未字段报错 | 引擎改了协议没重新生成类型,见第 5 节 |
-| `CODEX_BRIDGE`/`CODEX_WIRE_API` 报错 | 组合不合法:`native` 只配 Responses,`genai` 只配 chat/anthropic;anthropic 不设 wire |
+| `CODEX_BRIDGE`/`CODEX_WIRE_API` 报错 | 组合不合法:`native` 只配 Responses;anthropic 不设 wire;已移除的 `genai` 值报 `Invalid` |
 | 启动报 "both set but differ" | 同一变量 NUWAX_/CODEX_ 双前缀都设且值不同;按报错里点名的两个变量删掉一个 |
 | 型号 404 / unknown model | 模型 ID 与平台不符(注意大小写);确认基址与协议同族 |
 | 日志 | 设 `APP_SERVER_LOGS=<目录>`。`app-server.<日期>.log` 记适配器收发的字节数(不含凭据),`engine.<日期>.log` 记引擎 tracing 文本(含工作区信息,外发前先过一遍);`NUWAX_LOG_ENGINE_STDERR=0` 关闭后者 |

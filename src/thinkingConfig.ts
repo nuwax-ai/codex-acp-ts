@@ -211,11 +211,15 @@ export function providerFieldsOf(config: ThinkingConfig): Partial<ThinkingProvid
     return out;
 }
 
-/** Wire guards for the provider fields, with the engine's wording. */
+/**
+ * Wire guards for the provider fields, with the engine's wording. The bridge
+ * needs no dimension of its own: the only non-rig transport (`native`) is
+ * confined to the Responses wire by `checkWireBridgeCombination`, where the
+ * wire rules below already refuse every field.
+ */
 export function checkThinkingFieldsAgainstWire(
     config: ThinkingProviderFields,
     wireApi: string,
-    bridge: string | undefined,
     source: string,
 ): void {
     const name = (field: string) => (source === "NUWAX_THINKING_CONFIG" ? `${source}.${field}` : source);
@@ -223,24 +227,15 @@ export function checkThinkingFieldsAgainstWire(
         if (wireApi !== "chat") {
             throw new Error(`${name("thinking_off")} applies to the chat wire only; this gateway uses "${wireApi}".`);
         }
-        if (bridge === "genai" || bridge === "native") {
-            throw new Error(`${name("thinking_off")} is implemented by the rig bridge only; unset NUWAX_BRIDGE or set it to "rig".`);
-        }
     }
     if (config.thinking_inline === true) {
         if (wireApi !== "chat") {
             throw new Error(`${name("thinking_inline")} applies to the chat wire only; this gateway uses "${wireApi}".`);
         }
-        if (bridge === "genai" || bridge === "native") {
-            throw new Error(`${name("thinking_inline")} is implemented by the rig bridge only; unset NUWAX_BRIDGE or set it to "rig".`);
-        }
     }
     if (config.thinking_effort_style !== undefined) {
         if (wireApi !== "anthropic") {
             throw new Error(`${name("thinking_effort_style")} applies to the anthropic wire only; this gateway uses "${wireApi}".`);
-        }
-        if (bridge === "genai" || bridge === "native") {
-            throw new Error(`${name("thinking_effort_style")} is implemented by the rig bridge only; unset NUWAX_BRIDGE or set it to "rig".`);
         }
     }
 }

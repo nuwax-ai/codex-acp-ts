@@ -62,7 +62,7 @@ auth and the Harness `NUWAX_OPENAI_EGRESS` opt-in.
 | `CODEX_API_KEY` | Key for that endpoint. Chain: `NUWAX_API_KEY` > `CODEX_API_KEY` > `OPENAI_API_KEY`; set only one to avoid mixing keys. |
 | `CODEX_API_PROTOCOL` | `openai` (default) or `anthropic`. |
 | `CODEX_WIRE_API` | Within the `openai` family: `responses` (default) or `chat`. Not used with `anthropic`, which is selected by `CODEX_API_PROTOCOL` alone. |
-| `CODEX_BRIDGE` | `rig`, `native`, or `genai`. Unset leaves the harness binary's own default. |
+| `CODEX_BRIDGE` | `rig`, or `native`. Unset leaves the harness binary's own default. |
 | `CODEX_MODEL` | Model id of the platform. It overrides Codex's default model while the gateway is active. |
 | `CODEX_MODEL_CONTEXT_WINDOW` | Positive token count; tells the local budget and compaction logic the real window. |
 | `CODEX_PROVIDER_ID` | Provider id for the gateway (default `custom-gateway`). Optional. |
@@ -72,8 +72,9 @@ auth and the Harness `NUWAX_OPENAI_EGRESS` opt-in.
 | `CODEX_TOOL_SEARCH` | `false` advertises MCP tools directly in the first request instead of deferring them behind `tool_search` — for self-hosted or third-party gateways that do not understand the `tool_search` wire format. Only case-insensitive `true`/`false` is accepted; the engine fails fast on anything else. Read natively by the engine; the adapter passes the environment through. |
 
 `CODEX_BRIDGE` requires `CODEX_BASE_URL`; setting it alone is an error. The protocol and bridge must agree:
-`native` only supports OpenAI Responses, and `genai` only supports chat or Anthropic, so those combinations
-fail fast rather than silently selecting a different wire.
+`native` only supports OpenAI Responses, so any other combination fails fast rather than silently
+selecting a different wire. The legacy `genai` bridge was removed on 2026-12-15; the adapter rejects
+that value at startup.
 
 | Target | `CODEX_API_PROTOCOL` | `CODEX_WIRE_API` | `CODEX_BRIDGE` |
 | --- | --- | --- | --- |
@@ -81,7 +82,6 @@ fail fast rather than silently selecting a different wire.
 | OpenAI Responses through rig | `openai` | `responses` | `rig`, or unset |
 | Anthropic Messages | `anthropic` | unset | `rig`, or unset |
 | Native OpenAI Responses | `openai` | `responses` | `native` |
-| genai fallback bridge | `openai`/`anthropic` | `chat`/unset | `genai` |
 
 Use the protocol base URL the platform provides; do not append `/chat/completions`, `/responses` or
 `/messages`. The protocol comes from these variables and is never inferred from the URL, and different

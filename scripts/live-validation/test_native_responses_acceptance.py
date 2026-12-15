@@ -40,7 +40,7 @@ class NativeAcceptanceContracts(unittest.TestCase):
 
     def test_native_route_removes_inherited_acp_bridge(self):
         gateway = types.SimpleNamespace(origin="http://127.0.0.1:23456", token="local-capability")
-        with patch.object(native, "provider_env", return_value={"NUWAX_BASE_URL": gateway.origin + "/routes/GLM/responses", "NUWAX_API_KEY": gateway.token, "CODEX_BRIDGE": "genai"}):
+        with patch.object(native, "provider_env", return_value={"NUWAX_BASE_URL": gateway.origin + "/routes/GLM/responses", "NUWAX_API_KEY": gateway.token, "CODEX_BRIDGE": "rig"}):
             env = native.native_env(gateway, Path("home"), 2048)
         self.assertNotIn("CODEX_BRIDGE", env)
         self.assertEqual(env["NUWAX_BRIDGE"], "native")

@@ -5116,9 +5116,9 @@ describe("effective provider config (codex review round 3)", () => {
 });
 
 describe("deployment identity: effective bridge (codex review round 3)", () => {
-    it("sameDeployment treats an omitted bridge as rig, so omitted ≠ genai", async () => {
+    it("sameDeployment treats an omitted bridge as rig, so omitted ≠ native", async () => {
         vi.stubEnv("NUWAX_BASE_URL", "https://gw.example/v1");
-        vi.stubEnv("NUWAX_WIRE_API", "chat");
+        vi.stubEnv("NUWAX_WIRE_API", "responses");
         try {
             const fixture = createCodexMockTestFixture();
             const client = fixture.getCodexAcpClient();
@@ -5126,13 +5126,13 @@ describe("deployment identity: effective bridge (codex review round 3)", () => {
             vi.spyOn(client, "initialize").mockImplementation(async (opts) => {
                 await init(opts);
                 (client as unknown as {config: unknown}).config = {
-                    model_providers: {"custom-gateway": {name: "g", base_url: "https://gw.example/v1", wire_api: "chat", thinking_off: {m: "none"}}},
+                    model_providers: {"custom-gateway": {name: "g", base_url: "https://gw.example/v1", wire_api: "responses", thinking_off: {m: "none"}}},
                     model_provider: "custom-gateway",
                 };
             });
             await client.initialize({});
             (client as unknown as {applyGatewayConfig: (p: unknown, s: string) => void}).applyGatewayConfig(
-                {baseUrl: "https://gw.example/v1", apiType: "openai", headers: {}, wireApi: "chat", bridge: "genai"}, "acpProviders",
+                {baseUrl: "https://gw.example/v1", apiType: "openai", headers: {}, wireApi: "responses", bridge: "native"}, "acpProviders",
             );
             const provider = (client.getModelProviderOverrides("custom-gateway") as {model_providers?: Record<string, Record<string, unknown>>}).model_providers?.["custom-gateway"];
             expect(provider).not.toHaveProperty("thinking_off");
@@ -5186,23 +5186,6 @@ describe("effective provider config cache (codex review round 4)", () => {
 });
 
 describe("providers/set validates against the final bridge (codex review round 4)", () => {
-    it("refuses a rig-only thinking_off when the request names the genai bridge", async () => {
-        const fixture = createCodexMockTestFixture();
-        const client = fixture.getCodexAcpClient();
-        vi.spyOn(client, "refreshGatewayListing").mockResolvedValue(undefined);
-        await expect(client.prepareProvider({
-            providerId: "openai",
-            apiType: "openai",
-            baseUrl: "https://gw.example/v1",
-            headers: {},
-            _meta: {
-                wire_api: "chat",
-                bridge: "genai",
-                thinking: '{"thinking_off":{"m":"chat_template_kwargs"}}',
-            },
-        } as never)).rejects.toThrow(/rig bridge only/);
-    });
-
     it("accepts the same fields on the rig bridge", async () => {
         const fixture = createCodexMockTestFixture();
         const client = fixture.getCodexAcpClient();
@@ -5245,7 +5228,7 @@ describe("providers/set refuses a wire the bridge cannot serve (codex review rou
     it.each([
         ["native", "chat", /requires the OpenAI Responses wire/],
         ["native", "anthropic", /requires the OpenAI Responses wire/],
-        ["genai", "responses", /requires the chat or anthropic wire/],
+        ["genai", "chat", /Unsupported bridge "genai"; supported: rig, native/],
     ])("bridge %s on wire %s is refused when the gateway is built", async (bridge, wire, pattern) => {
         const fixture = createCodexMockTestFixture();
         const client = fixture.getCodexAcpClient();
@@ -5261,7 +5244,6 @@ describe("providers/set refuses a wire the bridge cannot serve (codex review rou
 
     it.each([
         ["native", "responses"],
-        ["genai", "chat"],
         ["rig", "chat"],
     ])("bridge %s on wire %s is accepted", async (bridge, wire) => {
         const fixture = createCodexMockTestFixture();

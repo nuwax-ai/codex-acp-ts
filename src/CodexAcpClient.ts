@@ -2138,10 +2138,10 @@ type GatewayRoutingParams = {
 function readGatewayBridge(meta: acp.SetProviderRequest["_meta"]): EnvBridge | undefined {
     const raw = meta?.["bridge"] ?? meta?.["experimental_bridge"];
     if (raw === undefined || raw === null) return undefined;
-    if (raw === "rig" || raw === "native" || raw === "genai") return raw;
+    if (raw === "rig" || raw === "native") return raw;
     throw RequestError.invalidParams(
         {bridge: raw},
-        `Unsupported bridge ${JSON.stringify(raw)}; supported: rig, native, genai`,
+        `Unsupported bridge ${JSON.stringify(raw)}; supported: rig, native`,
     );
 }
 
@@ -2302,13 +2302,13 @@ function buildGatewayConfig(params: GatewayRoutingParams): GatewayConfig {
             thinkingOff: getEnvThinkingOff(),
         }).provider
         : {});
-    // (review round 4) Resolve the bridge the gateway will carry FIRST, then
-    // check the thinking fields against the real (wire, bridge): a rig-only
-    // `thinking_off` on an explicit `genai` must fail here, not be accepted
-    // and written onto the definition afterwards.
+    // (review round 4) Check the thinking fields against the REAL wire (after
+    // the `_meta` override): a chat-only `thinking_off` on a gateway that ends
+    // up on another wire must fail here, not be accepted and written onto the
+    // definition afterwards.
     const bridge = params.bridge
         ?? (envDescribesThisGateway ? envGateway?.config.experimental_bridge : undefined);
-    checkThinkingFieldsAgainstWire(thinking, wireApi, bridge ?? "rig", NUWAX_THINKING_CONFIG_ENV_VAR);
+    checkThinkingFieldsAgainstWire(thinking, wireApi, NUWAX_THINKING_CONFIG_ENV_VAR);
     // The bridge belongs to the deployment identity: when this gateway is the
     // environment's own (or names one explicitly), it is carried on the
     // provider definition so a later same-address merge compares it.
@@ -2476,9 +2476,9 @@ function sameDeployment(a: JsonObject, b: JsonObject): boolean {
         return false;
     }
     // Compare the EFFECTIVE bridge: an omitted bridge means rig, so an omitted
-    // one and an explicit `genai` are different deployments (the old rule only
-    // compared when both named one, letting a Chat provider's `thinking_off`
-    // leak onto a genai target at the same address). Same rule as `envDescribes`.
+    // one and an explicit `native` are different deployments (comparing only
+    // when both name one would let a provider's `thinking_off` leak onto a
+    // target at the same address that cannot serve it). Same rule as `envDescribes`.
     const effectiveBridge = (value: unknown) => (value === undefined ? "rig" : String(value));
     return effectiveBridge(a["experimental_bridge"]) === effectiveBridge(b["experimental_bridge"]);
 }

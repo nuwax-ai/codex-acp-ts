@@ -112,8 +112,6 @@ describe("readGatewayConfigFromEnv", () => {
         ["rig", "openai", "chat"],
         ["rig", "anthropic", "responses"],
         ["native", "openai", "responses"],
-        ["genai", "openai", "chat"],
-        ["genai", "anthropic", "responses"],
     ])("selects bridge %s for %s/%s", (bridge, protocol, wire) => {
         withEnv({
             [CODEX_BASE_URL_ENV_VAR]: "https://api.example.com",
@@ -125,7 +123,7 @@ describe("readGatewayConfigFromEnv", () => {
         });
     });
 
-    it.each(["rig", "native", "genai"])("rejects orphan bridge %s without a gateway", bridge => {
+    it.each(["rig", "native"])("rejects orphan bridge %s without a gateway", bridge => {
         withEnv({[CODEX_BRIDGE_ENV_VAR]: bridge}, () => {
             expect(() => readGatewayConfigFromEnv()).toThrow(/is required for the environment gateway/);
         });
@@ -134,7 +132,9 @@ describe("readGatewayConfigFromEnv", () => {
     it.each([
         ["native", "openai", "chat"],
         ["native", "anthropic", "responses"],
-        ["genai", "openai", "responses"],
+        // Removed with the legacy genai bridge (2026-12-15); refused like any
+        // unknown value, naming the variable.
+        ["genai", "openai", "chat"],
         ["invalid-secret-bridge", "openai", "responses"],
     ])("rejects unsupported bridge/protocol %s/%s/%s without exposing credentials", (bridge, protocol, wire) => {
         const sensitiveUrl = "https://user:password@gateway.example/private-token";
@@ -569,13 +569,13 @@ describe("NUWAX_THINKING_OFF_STYLE", () => {
         });
     });
 
-    it("refuses a bridge the engine would not apply it on", () => {
+    it("refuses the removed genai bridge value, naming the variable", () => {
         withEnv({
             ...chatGateway,
             [CODEX_BRIDGE_ENV_VAR]: "genai",
             [NUWAX_THINKING_OFF_STYLE_ENV_VAR]: JSON.stringify(mapping),
         }, () => {
-            expect(() => readGatewayConfigFromEnv()).toThrow(/rig bridge only/);
+            expect(() => readGatewayConfigFromEnv()).toThrow(/Invalid CODEX_BRIDGE; expected "rig" or "native"/);
         });
     });
 
