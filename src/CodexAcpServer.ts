@@ -762,7 +762,7 @@ export class CodexAcpServer {
 
     private routeChildElicitations(fallback: ElicitationHandler): ElicitationHandler {
         return {
-            handleElicitation: params => (this.childInteractions(params.threadId)?.elicitations ?? fallback).handleElicitation(params),
+            handleElicitation: (params, options) => (this.childInteractions(params.threadId)?.elicitations ?? fallback).handleElicitation(params, options),
             handleUserInput: params => (this.childInteractions(params.threadId)?.elicitations ?? fallback).handleUserInput(params),
         };
     }

@@ -211,7 +211,7 @@ describe("CodexEventHandler - collab agent tool call events", () => {
         }));
     });
 
-    it("publishes legacy child MCP calls before correlating their approvals and completes them", async () => {
+    it("keeps legacy child MCP calls out of the parent trace while approving them standalone", async () => {
         await mockFixture.getCodexAcpAgent().initialize({
             protocolVersion: 1,
             clientCapabilities: {terminal: true},
@@ -263,16 +263,7 @@ describe("CodexEventHandler - collab agent tool call events", () => {
             },
         });
         await mockFixture.getCodexAcpClient().waitForSessionNotifications(sessionId);
-        expect(mockFixture.getAcpConnectionEvents([])
-            .filter(event => event.method === "sessionUpdate"
-                && event.args[0].update.toolCallId === "child-mcp")
-            .map(event => event.args[0].update))
-            .toMatchObject([{
-                sessionUpdate: "tool_call",
-                title: "mcp.tool-server.tool-name",
-                kind: "execute",
-                status: "in_progress",
-            }]);
+        expect(mockFixture.getAcpConnectionEvents([])).toEqual([]);
 
         mockFixture.setPermissionResponse({
             outcome: {outcome: "selected", optionId: McpApprovalOptionId.AllowOnce},
@@ -294,7 +285,19 @@ describe("CodexEventHandler - collab agent tool call events", () => {
         const permission = mockFixture.getAcpConnectionEvents([])
             .find(event => event.method === "requestPermission");
         expect(permission?.args[0].sessionId).toBe(sessionId);
-        expect(permission?.args[0].toolCall).toMatchObject({toolCallId: "child-mcp", status: "pending"});
+        expect(permission?.args[0].toolCall).toMatchObject({
+            toolCallId: "elicitation:test-session-id:tool-server:1",
+            kind: "execute",
+            status: "pending",
+            title: "MCP tool call approval",
+            rawInput: {
+                serverName: "tool-server",
+                description: "Allow tool call?",
+                schema: {type: "object", properties: {}},
+            },
+        });
+        expect(mockFixture.getAcpConnectionEvents([])
+            .filter(event => event.method === "sessionUpdate")).toEqual([]);
 
         mockFixture.sendServerNotification({
             method: "item/completed",
@@ -321,14 +324,7 @@ describe("CodexEventHandler - collab agent tool call events", () => {
         });
         await mockFixture.getCodexAcpClient().waitForSessionNotifications(sessionId);
         expect(mockFixture.getAcpConnectionEvents([])
-            .filter(event => event.method === "sessionUpdate"
-                && event.args[0].update.toolCallId === "child-mcp")
-            .map(event => event.args[0].update))
-            .toMatchObject([
-                {sessionUpdate: "tool_call", title: "mcp.tool-server.tool-name", status: "in_progress"},
-                {sessionUpdate: "tool_call_update", status: "in_progress"},
-                {sessionUpdate: "tool_call_update", status: "completed"},
-            ]);
+            .filter(event => event.method === "sessionUpdate")).toEqual([]);
     });
 
     it("keeps legacy subagent activity as a tool call without subagent capability", async () => {

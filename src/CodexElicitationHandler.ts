@@ -351,11 +351,15 @@ export class CodexElicitationHandler implements ElicitationHandler {
     }
 
     async handleElicitation(
-        params: McpServerElicitationRequestParams
+        params: McpServerElicitationRequestParams,
+        options?: {suppressSessionUpdates?: boolean},
     ): Promise<McpServerElicitationRequestResponse> {
         const signal = subagentInteractionSignal(params.threadId, this.cancellationSignal);
         try {
             const context = this.createMcpElicitationContext(params);
+            // Legacy child calls have no announced tool call in the parent trace.
+            // Keep their permission prompt self-contained and do not publish follow-up updates.
+            if (options?.suppressSessionUpdates) context.correlatedCallId = undefined;
             if (this.shouldUseAcpElicitation(params)) {
                 const response = await withSubagentUserAction(params.threadId, () => this.connection.request(
                     acp.methods.client.elicitation.create,
@@ -391,23 +395,25 @@ export class CodexElicitationHandler implements ElicitationHandler {
                 context.isToolApproval,
                 context.persistOptions,
             );
-            if (correlatedCallId !== undefined) {
-                if (result.action === "accept") {
-                    await this.connection.notify(acp.methods.client.session.update, {
-                        sessionId: params.threadId,
-                        update: this.renderer.render(ElicitationReporter.accepted(correlatedCallId)),
-                    });
-                }
-            } else {
-                try {
-                    await this.connection.notify(acp.methods.client.session.update, {
-                        sessionId: params.threadId,
-                        update: this.renderer.render(
-                            ElicitationReporter.answered(request.toolCall.toolCallId, result.action),
-                        ),
-                    });
-                } catch (error) {
-                    logger.error("Failed to finalize standalone MCP elicitation tool call", error);
+            if (!options?.suppressSessionUpdates) {
+                if (correlatedCallId !== undefined) {
+                    if (result.action === "accept") {
+                        await this.connection.notify(acp.methods.client.session.update, {
+                            sessionId: params.threadId,
+                            update: this.renderer.render(ElicitationReporter.accepted(correlatedCallId)),
+                        });
+                    }
+                } else {
+                    try {
+                        await this.connection.notify(acp.methods.client.session.update, {
+                            sessionId: params.threadId,
+                            update: this.renderer.render(
+                                ElicitationReporter.answered(request.toolCall.toolCallId, result.action),
+                            ),
+                        });
+                    } catch (error) {
+                        logger.error("Failed to finalize standalone MCP elicitation tool call", error);
+                    }
                 }
             }
             return result;

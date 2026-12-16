@@ -155,13 +155,9 @@ export class CodexSubagentSubscriptions {
             session.current.observeWorkEnd?.(event);
             if (session.current.supportsSubagents) session.current.dispatch(event);
             else {
-                const attributed = this.rootAttributed(event, session.current.rootSessionId);
-                const isMcpItem = (event.method === "item/started" || event.method === "item/completed")
-                    && event.params.item.type === "mcpToolCall";
-                // Legacy clients do not see child sessions, but MCP approvals still update the child's call id.
-                // Forward these items so the approval updates an announced, named tool call and can complete it.
-                if (isMcpItem) session.current.dispatch(attributed);
-                else session.current.enqueueInteraction(attributed);
+                // Legacy clients do not see child sessions. Keep their events out of the parent
+                // transcript; approval requests are still handled through the interaction path.
+                session.current.enqueueInteraction(this.rootAttributed(event, session.current.rootSessionId));
             }
         });
         this.registerInteractiveHandlers(session, childSessionId);
@@ -212,7 +208,13 @@ export class CodexSubagentSubscriptions {
                 await current.waitForRootNotifications();
                 const sessionId = await this.interactionSessionId(current, targetSessionId);
                 if (sessionId === null) return {action: "cancel", content: null, _meta: null};
-                const request = () => current.elicitationHandler.handleElicitation({...params, threadId: sessionId});
+                // Only child calls are hidden from the parent transcript; the root's own
+                // tool calls are announced, so their approval keeps updating the announced call.
+                const hiddenChildCall = targetSessionId !== current.rootSessionId && !current.supportsSubagents;
+                const request = () => current.elicitationHandler.handleElicitation(
+                    {...params, threadId: sessionId},
+                    hiddenChildCall ? {suppressSessionUpdates: true} : undefined,
+                );
                 return current.withUserAction ? current.withUserAction(sessionId, undefined, request, params.turnId) : request();
             },
             handleUserInput: async (params) => {

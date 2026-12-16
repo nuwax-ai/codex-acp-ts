@@ -122,7 +122,10 @@ export interface ApprovalHandler {
 }
 
 export interface ElicitationHandler {
-    handleElicitation(params: McpServerElicitationRequestParams): Promise<McpServerElicitationRequestResponse>;
+    handleElicitation(
+        params: McpServerElicitationRequestParams,
+        options?: {suppressSessionUpdates?: boolean},
+    ): Promise<McpServerElicitationRequestResponse>;
     handleUserInput(params: ToolRequestUserInputParams): Promise<ToolRequestUserInputResponse>;
 }
 
