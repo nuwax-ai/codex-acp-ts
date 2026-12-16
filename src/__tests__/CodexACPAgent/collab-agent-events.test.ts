@@ -5,6 +5,7 @@ import { AgentMode } from "../../AgentMode";
 import {ACPSessionConnection} from "../../ACPSessionConnection";
 import {CodexSubagentEventRouter} from "../../subagents/CodexSubagentEventRouter";
 import {ToolCallReports} from "../../ToolCallReports";
+import {McpApprovalOptionId} from "../../permissions/option-ids";
 import {
     createCodexMockTestFixture,
     createTestSessionState,
@@ -208,6 +209,126 @@ describe("CodexEventHandler - collab agent tool call events", () => {
             method: "completeElicitation",
             args: [{elicitationId: "legacy-child-url"}],
         }));
+    });
+
+    it("publishes legacy child MCP calls before correlating their approvals and completes them", async () => {
+        await mockFixture.getCodexAcpAgent().initialize({
+            protocolVersion: 1,
+            clientCapabilities: {terminal: true},
+        });
+        const childThreadId = "thread-legacy-mcp";
+        await setupPromptAndSendNotifications(mockFixture, sessionId, sessionState, [{
+            method: "item/started",
+            params: {
+                threadId: sessionId,
+                turnId: "turn-1",
+                startedAtMs: 0,
+                item: {
+                    type: "collabAgentToolCall",
+                    id: "spawn-legacy-mcp",
+                    tool: "spawnAgent",
+                    status: "inProgress",
+                    senderThreadId: sessionId,
+                    receiverThreadIds: [childThreadId],
+                    prompt: "Collect news",
+                    model: null,
+                    reasoningEffort: null,
+                    agentsStates: {[childThreadId]: {status: "running", message: null}},
+                },
+            },
+        }]);
+        mockFixture.clearAcpConnectionDump();
+
+        mockFixture.sendServerNotification({
+            method: "item/started",
+            params: {
+                threadId: childThreadId,
+                turnId: "turn-child",
+                startedAtMs: 0,
+                item: {
+                    type: "mcpToolCall",
+                    id: "child-mcp",
+                    server: "tool-server",
+                    tool: "tool-name",
+                    status: "inProgress",
+                    arguments: {query: "news"},
+                    appContext: null,
+                    mcpAppUi: null,
+                    readOnlyHint: null,
+                    pluginId: null,
+                    result: null,
+                    error: null,
+                    durationMs: null,
+                },
+            },
+        });
+        await mockFixture.getCodexAcpClient().waitForSessionNotifications(sessionId);
+        expect(mockFixture.getAcpConnectionEvents([])
+            .filter(event => event.method === "sessionUpdate"
+                && event.args[0].update.toolCallId === "child-mcp")
+            .map(event => event.args[0].update))
+            .toMatchObject([{
+                sessionUpdate: "tool_call",
+                title: "mcp.tool-server.tool-name",
+                kind: "execute",
+                status: "in_progress",
+            }]);
+
+        mockFixture.setPermissionResponse({
+            outcome: {outcome: "selected", optionId: McpApprovalOptionId.AllowOnce},
+        });
+        const response = await mockFixture.sendServerRequest<{action: string}>(
+            "mcpServer/elicitation/request",
+            {
+                threadId: childThreadId,
+                turnId: "turn-child",
+                serverName: "tool-server",
+                mode: "form",
+                _meta: {codex_approval_kind: "mcp_tool_call"},
+                message: "Allow tool call?",
+                requestedSchema: {type: "object", properties: {}},
+            },
+        );
+        expect(response.action).toBe("accept");
+        await mockFixture.getCodexAcpClient().waitForSessionNotifications(sessionId);
+        const permission = mockFixture.getAcpConnectionEvents([])
+            .find(event => event.method === "requestPermission");
+        expect(permission?.args[0].sessionId).toBe(sessionId);
+        expect(permission?.args[0].toolCall).toMatchObject({toolCallId: "child-mcp", status: "pending"});
+
+        mockFixture.sendServerNotification({
+            method: "item/completed",
+            params: {
+                threadId: childThreadId,
+                turnId: "turn-child",
+                completedAtMs: 1,
+                item: {
+                    type: "mcpToolCall",
+                    id: "child-mcp",
+                    server: "tool-server",
+                    tool: "tool-name",
+                    status: "completed",
+                    arguments: {query: "news"},
+                    appContext: null,
+                    mcpAppUi: null,
+                    readOnlyHint: null,
+                    pluginId: null,
+                    result: {content: [{type: "text", text: "done"}], structuredContent: null, _meta: null},
+                    error: null,
+                    durationMs: 1,
+                },
+            },
+        });
+        await mockFixture.getCodexAcpClient().waitForSessionNotifications(sessionId);
+        expect(mockFixture.getAcpConnectionEvents([])
+            .filter(event => event.method === "sessionUpdate"
+                && event.args[0].update.toolCallId === "child-mcp")
+            .map(event => event.args[0].update))
+            .toMatchObject([
+                {sessionUpdate: "tool_call", title: "mcp.tool-server.tool-name", status: "in_progress"},
+                {sessionUpdate: "tool_call_update", status: "in_progress"},
+                {sessionUpdate: "tool_call_update", status: "completed"},
+            ]);
     });
 
     it("keeps legacy subagent activity as a tool call without subagent capability", async () => {

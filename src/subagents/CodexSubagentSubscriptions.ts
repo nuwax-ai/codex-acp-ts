@@ -154,7 +154,15 @@ export class CodexSubagentSubscriptions {
             this.discover(session, event);
             session.current.observeWorkEnd?.(event);
             if (session.current.supportsSubagents) session.current.dispatch(event);
-            else session.current.enqueueInteraction(this.rootAttributed(event, session.current.rootSessionId));
+            else {
+                const attributed = this.rootAttributed(event, session.current.rootSessionId);
+                const isMcpItem = (event.method === "item/started" || event.method === "item/completed")
+                    && event.params.item.type === "mcpToolCall";
+                // Legacy clients do not see child sessions, but MCP approvals still update the child's call id.
+                // Forward these items so the approval updates an announced, named tool call and can complete it.
+                if (isMcpItem) session.current.dispatch(attributed);
+                else session.current.enqueueInteraction(attributed);
+            }
         });
         this.registerInteractiveHandlers(session, childSessionId);
         return true;
