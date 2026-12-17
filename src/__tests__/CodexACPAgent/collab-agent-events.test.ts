@@ -1112,6 +1112,115 @@ describe("CodexEventHandler - collab agent tool call events", () => {
         expect(terminal?.args[0].update.state).toBe("completed");
     });
 
+    it("holds the parent prompt until a hidden child ends when the model never waits", async () => {
+        await mockFixture.getCodexAcpAgent().initialize({protocolVersion: 1, clientCapabilities: {terminal: true}});
+        const appServer = mockFixture.getCodexAppServerClient();
+        const turn = {id: "turn-1", items: [], status: "inProgress" as const, error: null};
+        const completedTurn = {...turn, status: "completed" as const};
+        const turnFields = {rootTurnId: null, itemsView: "notLoaded" as const, startedAt: null, completedAt: null, durationMs: null};
+        let completeTurn!: () => void;
+        appServer.turnStart = vi.fn().mockResolvedValue({turn});
+        appServer.awaitTurnCompleted = vi.fn().mockReturnValue(new Promise(resolve => {
+            completeTurn = () => resolve({threadId: sessionId, turn: completedTurn});
+        }));
+        vi.spyOn(mockFixture.getCodexAcpAgent(), "getSessionState").mockReturnValue(sessionState);
+        // Work-end notifications resolve the router through the server's session table.
+        // @ts-expect-error - exercising private state
+        mockFixture.getCodexAcpAgent().sessions.set(sessionId, sessionState);
+        vi.spyOn(mockFixture.getCodexAcpClient(), "listSkills").mockResolvedValue({data: [], nextCursor: null} as never);
+
+        const prompt = mockFixture.getCodexAcpAgent().prompt({
+            sessionId,
+            prompt: [{type: "text", text: "Delegate without waiting"}],
+        });
+        await vi.waitFor(() => expect(appServer.turnStart).toHaveBeenCalled());
+        // As the engine reports it: the started item names no receiver yet, the completed one does.
+        const spawnItem = (status: "inProgress" | "completed", receivers: string[], agentsStates: Record<string, {status: "running"; message: null}>) => ({
+            type: "collabAgentToolCall" as const,
+            id: "spawn",
+            tool: "spawnAgent" as const,
+            status,
+            senderThreadId: sessionId,
+            receiverThreadIds: receivers,
+            prompt: "Child task",
+            model: null,
+            reasoningEffort: null,
+            agentsStates,
+        });
+        await mockFixture.sendServerNotification({
+            method: "item/started",
+            params: {threadId: sessionId, turnId: "turn-1", startedAtMs: 0, item: spawnItem("inProgress", [], {})},
+        });
+        await mockFixture.sendServerNotification({
+            method: "item/completed",
+            params: {threadId: sessionId, turnId: "turn-1", completedAtMs: 0, item: spawnItem("completed", ["child-1"], {"child-1": {status: "running", message: null}})},
+        });
+        await mockFixture.sendServerNotification({
+            method: "turn/completed",
+            params: {threadId: sessionId, turn: {...completedTurn, ...turnFields}},
+        });
+        completeTurn();
+        await mockFixture.getCodexAcpClient().waitForSessionNotifications(sessionId);
+
+        let promptSettled = false;
+        void prompt.finally(() => { promptSettled = true; });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(promptSettled).toBe(false);
+
+        await mockFixture.sendServerNotification({
+            method: "turn/completed",
+            params: {threadId: "child-1", turn: {...completedTurn, ...turnFields}},
+        });
+        await expect(prompt).resolves.toMatchObject({stopReason: "end_turn"});
+        // The child stays invisible: the spawn is an ordinary tool call and no native subagent lifecycle is published.
+        const updates = mockFixture.getAcpConnectionEvents([])
+            .filter(event => event.method === "sessionUpdate")
+            .map(event => String(event.args[0].update.sessionUpdate));
+        expect(updates).toContain("tool_call");
+        expect(updates.filter(update => update.startsWith("subagent"))).toEqual([]);
+    });
+
+    it("does not hold the parent prompt once wait_agent collected the hidden child", async () => {
+        await mockFixture.getCodexAcpAgent().initialize({protocolVersion: 1, clientCapabilities: {terminal: true}});
+        const appServer = mockFixture.getCodexAppServerClient();
+        const turn = {id: "turn-1", items: [], status: "inProgress" as const, error: null};
+        const completedTurn = {...turn, status: "completed" as const};
+        appServer.turnStart = vi.fn().mockResolvedValue({turn});
+        appServer.awaitTurnCompleted = vi.fn().mockResolvedValue({threadId: sessionId, turn: completedTurn});
+        vi.spyOn(mockFixture.getCodexAcpAgent(), "getSessionState").mockReturnValue(sessionState);
+        const prompt = mockFixture.getCodexAcpAgent().prompt({
+            sessionId,
+            prompt: [{type: "text", text: "Delegate and wait"}],
+        });
+        await vi.waitFor(() => expect(appServer.turnStart).toHaveBeenCalled());
+        const spawnItem = (status: "running" | "completed") => ({
+            type: "collabAgentToolCall" as const,
+            id: "wait",
+            tool: "wait" as const,
+            status: "completed" as const,
+            senderThreadId: sessionId,
+            receiverThreadIds: ["child-1"],
+            prompt: null,
+            model: null,
+            reasoningEffort: null,
+            agentsStates: {"child-1": {status, message: null}},
+        });
+        await mockFixture.sendServerNotification({
+            method: "item/started",
+            params: {threadId: sessionId, turnId: "turn-1", startedAtMs: 0,
+                item: {...spawnItem("running"), tool: "spawnAgent", status: "inProgress" as const, receiverThreadIds: []}},
+        });
+        await mockFixture.sendServerNotification({
+            method: "item/completed",
+            params: {threadId: sessionId, turnId: "turn-1", completedAtMs: 0, item: {...spawnItem("running"), tool: "spawnAgent"}},
+        });
+        await mockFixture.sendServerNotification({
+            method: "item/completed",
+            params: {threadId: sessionId, turnId: "turn-1", completedAtMs: 0, item: spawnItem("completed")},
+        });
+        await expect(prompt).resolves.toMatchObject({stopReason: "end_turn"});
+    });
+
     it("returns cancelled when cancellation interrupts the post-turn child wait", async () => {
         await initializeNativeSubagents();
         const appServer = mockFixture.getCodexAppServerClient();

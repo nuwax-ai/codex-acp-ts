@@ -105,6 +105,8 @@ export class CodexSubagentEventRouter {
     private readonly materializationWaiters = new Map<string, Set<(sessionId: string | null) => void>>();
     private readonly replayQueue: ServerNotification[] = [];
     private readonly activeLegacyActivities = new Set<string>();
+    /** Children of a client without native subagent sessions: never shown, but the parent prompt outlives them. */
+    private readonly hiddenChildren = new Set<string>();
     /**
      * Models that Codex reported for threads of this root before their spawn named them. The root turn end and the
      * end of the outstanding children clear them. The router goes away with its session.
@@ -194,7 +196,9 @@ export class CodexSubagentEventRouter {
         if (!this.supported) {
             // Preserve the pre-native protocol representation for clients that
             // did not negotiate child sessions. The normal event mapper renders
-            // collaboration lifecycle as ordinary ACP tool calls.
+            // collaboration lifecycle as ordinary ACP tool calls. Only remember
+            // the children, so the parent prompt still outlives their work.
+            this.trackHiddenItem(notification, item);
             return false;
         }
         if (item.type === "subAgentActivity") {
@@ -407,11 +411,55 @@ export class CodexSubagentEventRouter {
     async finishOutstanding(state: SubagentState): Promise<void> {
         this.earlyThreadModels.clear();
         this.spawnsInFlight.clear();
+        this.hiddenChildren.clear();
+        this.notifyWaiters();
         for (const childSessionId of [...this.pendingSpawns.keys()]) {
             this.finishPending(childSessionId);
         }
         for (const childSessionId of [...this.children.keys()].reverse()) {
             await this.finish(childSessionId, state);
+        }
+    }
+
+    private trackHiddenItem(notification: ServerNotification, item: ThreadItem): void {
+        if (item.type === "subAgentActivity") {
+            if (item.kind === "interrupted" || item.kind === "completed") this.finishHiddenChild(item.agentThreadId);
+            else this.trackHiddenChild(item.agentThreadId);
+            return;
+        }
+        if (item.type !== "collabAgentToolCall") return;
+        // The engine names the receivers only once the spawn call completes.
+        if (item.tool === "spawnAgent") {
+            for (const childThreadId of item.receiverThreadIds) this.trackHiddenChild(childThreadId);
+        }
+        for (const [childThreadId, state] of Object.entries(item.agentsStates)) {
+            if (state && terminalStateOf(state.status)) this.finishHiddenChild(childThreadId);
+        }
+        if (item.tool === "spawnAgent" && item.status === "failed") {
+            for (const childThreadId of item.receiverThreadIds) this.finishHiddenChild(childThreadId);
+        }
+    }
+
+    private trackHiddenChild(childThreadId: string): void {
+        if (childThreadId.trim().length > 0 && childThreadId !== this.rootSessionId) this.hiddenChildren.add(childThreadId);
+    }
+
+    private finishHiddenChild(childThreadId: string): void {
+        if (this.hiddenChildren.delete(childThreadId)) this.notifyWaiters();
+    }
+
+    /**
+     * A hidden child reports its end on its own thread, which `handle` never sees: legacy clients
+     * only route child notifications to the interaction path.
+     */
+    observeWorkEnd(notification: ServerNotification): void {
+        if (this.supported) return;
+        if (notification.method === "turn/completed") {
+            if (terminalStateFromTurn(notification.params.turn.status)) this.finishHiddenChild(notification.params.threadId);
+            return;
+        }
+        if (notification.method === "item/started" || notification.method === "item/completed") {
+            this.trackHiddenItem(notification, notification.params.item);
         }
     }
 
@@ -610,6 +658,7 @@ export class CodexSubagentEventRouter {
     /** Some native subagent has not ended yet. */
     hasOutstanding(): boolean {
         return this.pendingSpawns.size > 0
+            || this.hiddenChildren.size > 0
             || [...this.children.values()].some(child => child.terminalState === undefined);
     }
 

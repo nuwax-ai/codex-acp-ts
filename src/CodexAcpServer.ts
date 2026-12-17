@@ -836,8 +836,7 @@ export class CodexAcpServer {
     }
 
     private observeSubagentWorkEnd(sessionId: string, event: ServerNotification): void {
-        const router = this.sessions.get(sessionId)?.subagents;
-        if (router instanceof StandardSubagentEventRouter) router.observeWorkEnd(event);
+        this.sessions.get(sessionId)?.subagents.observeWorkEnd(event);
     }
 
     async initialize(
