@@ -93,6 +93,7 @@ export class AcpClientDelivery {
     closeSession(sessionId: string): void {
         this.closedSessions.add(sessionId);
         this.finishSessionSetup(sessionId);
+        this.toolCallStarts.releaseSession(sessionId);
         for (const [id, scope] of this.urlElicitations) {
             if (scope.sessionId === sessionId) this.urlElicitations.delete(id);
         }

@@ -39,6 +39,8 @@ function createDeliveringHarness() {
     return {
         state,
         updates,
+        handler,
+        delivery,
         emit: (notification: ServerNotification) => handler.handleSessionScopedNotification(notification),
     };
 }
@@ -123,7 +125,7 @@ describe("tool call start signals (nuwax-harness NW-566)", () => {
     });
 
     it("keeps an early card's alias alive for a background call across a failed turn", async () => {
-        const {state, updates, emit} = createDeliveringHarness();
+        const {state, updates, emit, handler} = createDeliveringHarness();
         state.currentTurnId = "turn-1";
         await emit(started("seg-bg", "exec_command"));
         await emit(resolved("seg-bg", "call-bg", "linked"));
@@ -140,6 +142,10 @@ describe("tool call start signals (nuwax-harness NW-566)", () => {
         expect(updates.some(update => (update as {status?: unknown}).status === "failed")).toBe(false);
         expect(state.toolCallStarts.startIdFor("session-id", "call-bg")).toBe("seg-bg");
 
+        // The prompt-local handler is disposed when session/prompt returns;
+        // the background alias belongs to the session/call lifecycle and
+        // must survive that disposal.
+        await handler.dispose();
         updates.length = 0;
         await emit({
             method: "item/completed",
@@ -159,6 +165,70 @@ describe("tool call start signals (nuwax-harness NW-566)", () => {
         expect(updates.some(update => (update as {toolCallId?: unknown}).toolCallId === "call-bg")).toBe(false);
         // The alias is forgotten after the real completion.
         expect(state.toolCallStarts.startIdFor("session-id", "call-bg")).toBeUndefined();
+    });
+
+    it("keeps a retained background alias through a later completed turn", async () => {
+        const {state, updates, emit} = createDeliveringHarness();
+        state.currentTurnId = "turn-1";
+        await emit(started("seg-bg", "exec_command"));
+        await emit(resolved("seg-bg", "call-bg", "linked"));
+        await emit({
+            method: "item/started",
+            params: {threadId: "session-id", turnId: "turn-1", startedAtMs: 0, item: commandItem()},
+        });
+        await emit({
+            method: "turn/completed",
+            params: {threadId: "session-id", turn: turn("failed")},
+        });
+        updates.length = 0;
+
+        // A following prompt can complete normally before the background
+        // command exits; that turn end must not forget the earlier card.
+        state.currentTurnId = "turn-2";
+        await emit({
+            method: "turn/completed",
+            params: {threadId: "session-id", turn: turn("completed")},
+        });
+        expect(state.toolCallStarts.startIdFor("session-id", "call-bg")).toBe("seg-bg");
+        // A further normal turn ending does not lose the long-lived alias either.
+        state.currentTurnId = "turn-3";
+        await emit({
+            method: "turn/completed",
+            params: {threadId: "session-id", turn: turn("completed")},
+        });
+        expect(state.toolCallStarts.startIdFor("session-id", "call-bg")).toBe("seg-bg");
+        await emit({
+            method: "item/completed",
+            params: {
+                threadId: "session-id",
+                turnId: "turn-1",
+                completedAtMs: 1,
+                item: commandItem("completed"),
+            },
+        });
+        expect(updates).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "seg-bg",
+            status: "completed",
+        }));
+        expect(updates.some(update => (update as {toolCallId?: unknown}).toolCallId === "call-bg")).toBe(false);
+    });
+
+    it("scopes prompt-dispose and session-close alias cleanup to one session", async () => {
+        const {state, delivery, handler} = createDeliveringHarness();
+        delivery.toolCallStarts.begin("session-id", "seg-main", "exec_command");
+        delivery.toolCallStarts.link("session-id", "seg-main", "call-main");
+        delivery.toolCallStarts.begin("other-session", "seg-other", "exec_command");
+        delivery.toolCallStarts.link("other-session", "seg-other", "call-other");
+        delivery.toolCallStarts.markBackground("session-id", ["call-main"]);
+
+        await handler.dispose();
+        expect(state.toolCallStarts.startIdFor("session-id", "call-main")).toBe("seg-main");
+        expect(delivery.toolCallStarts.startIdFor("other-session", "call-other")).toBe("seg-other");
+
+        delivery.closeSession("session-id");
+        expect(delivery.toolCallStarts.startIdFor("session-id", "call-main")).toBeUndefined();
+        expect(delivery.toolCallStarts.startIdFor("other-session", "call-other")).toBe("seg-other");
     });
 });
 

@@ -9,6 +9,8 @@ type Start = {
     callId?: string;
     /** A terminal resolution was already sent; later resolutions are ignored. */
     terminal: boolean;
+    /** A retained background call: keep this alias across later turn endings. */
+    longLived: boolean;
 };
 
 const OUTCOME_TEXT: Record<TerminalOutcome, {status: "failed" | "completed"; text?: string}> = {
@@ -38,7 +40,7 @@ export class ToolCallStarts {
     begin(sessionId: string, startId: string, tool: string): boolean {
         const key = this.key(sessionId, startId);
         if (this.byStart.has(key)) return false;
-        this.byStart.set(key, {tool, terminal: false});
+        this.byStart.set(key, {tool, terminal: false, longLived: false});
         return true;
     }
 
@@ -96,15 +98,38 @@ export class ToolCallStarts {
         const prefix = `${sessionId}\u0000`;
         for (const [key, start] of [...this.byStart]) {
             if (!key.startsWith(prefix)) continue;
-            if (start.callId !== undefined && keepCallIds.has(start.callId)) continue;
+            if (start.longLived || (start.callId !== undefined && keepCallIds.has(start.callId))) continue;
             this.byStart.delete(key);
         }
         for (const [key, startId] of [...this.startByCallId]) {
             if (!key.startsWith(prefix)) continue;
             const start = this.byStart.get(this.key(sessionId, startId));
-            if (start === undefined || start.callId === undefined || !keepCallIds.has(start.callId)) {
+            if (start === undefined || start.callId === undefined) {
                 this.startByCallId.delete(key);
             }
+        }
+    }
+
+    /** Marks retained background calls so later turn endings do not forget their aliases. */
+    markBackground(sessionId: string, callIds: Iterable<string>): void {
+        const wanted = new Set(callIds);
+        if (wanted.size === 0) return;
+        const prefix = `${sessionId}\u0000`;
+        for (const [key, start] of this.byStart) {
+            if (key.startsWith(prefix) && start.callId !== undefined && wanted.has(start.callId)) {
+                start.longLived = true;
+            }
+        }
+    }
+
+    /** Forgets every alias of a closed session, including retained background calls. */
+    releaseSession(sessionId: string): void {
+        const prefix = `${sessionId}\u0000`;
+        for (const key of [...this.byStart.keys()]) {
+            if (key.startsWith(prefix)) this.byStart.delete(key);
+        }
+        for (const key of [...this.startByCallId.keys()]) {
+            if (key.startsWith(prefix)) this.startByCallId.delete(key);
         }
     }
 
@@ -118,9 +143,4 @@ export class ToolCallStarts {
         if (this.byStart.get(startKey)?.callId === callId) this.byStart.delete(startKey);
     }
 
-    /** Forgets every early-card alias when the session event handler is disposed. */
-    clear(): void {
-        this.byStart.clear();
-        this.startByCallId.clear();
-    }
 }

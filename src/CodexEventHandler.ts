@@ -648,7 +648,6 @@ export class CodexEventHandler {
         this.turnDiffs.clear();
         this.oversizedTurnDiffs.clear();
         this.childTurnDiffs.clear();
-        this.sessionState.toolCallStarts.clear();
     }
 
     /** Subagent threads report their own turn diffs; the root turn's file-change report must include them. */
@@ -748,6 +747,14 @@ export class CodexEventHandler {
                     for (const update of outstanding) {
                         await this.session.update(update, this.subagents.notificationSessionId(notification));
                     }
+                    for (const update of outstanding) {
+                        if (update.sessionUpdate === "tool_call_update") {
+                            this.sessionState.toolCallStarts.releaseCall(
+                                this.subagents.notificationSessionId(notification),
+                                update.toolCallId,
+                            );
+                        }
+                    }
                 }
                 // A compaction that never reported a completion must not spin forever: the client shows a tool call,
                 // so it gets a terminal status with a readable reason at the end of its turn.
@@ -763,12 +770,12 @@ export class CodexEventHandler {
                 }
                 const sessionId = this.subagents.notificationSessionId(notification);
                 this.sessionState.toolCallReports.releaseOpen(sessionId);
-                // A failed turn keeps its background commands open. Keep the
-                // early-card aliases of those calls alive too, until their
-                // real item completion arrives; every other alias is released.
-                const keptBackgroundCalls = failedTurn
-                    ? new Set(this.sessionState.openToolCalls.backgroundIds())
-                    : undefined;
+                // Background commands, including ones retained from an earlier
+                // failed turn, outlive whichever turn ends now. Keep their
+                // early-card aliases until their real item completion (or
+                // session close); every other alias is released here.
+                const keptBackgroundCalls = new Set(this.sessionState.openToolCalls.backgroundIds());
+                this.sessionState.toolCallStarts.markBackground(sessionId, keptBackgroundCalls);
                 this.sessionState.toolCallStarts.release(sessionId, keptBackgroundCalls);
                 // An item that missed its item/completed (e.g. dropped by a provider restart
                 // mid-turn) must not linger past its own turn and get failed by a later restart.
