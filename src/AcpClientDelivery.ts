@@ -1,6 +1,7 @@
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type {AcpClientConnection, UpdateSessionEvent} from "./ACPSessionConnection";
 import {ToolCallReports} from "./ToolCallReports";
+import {ToolCallStarts} from "./tool-calls/ToolCallStarts";
 
 type SessionUpdateParams = {sessionId: string; update: UpdateSessionEvent};
 
@@ -12,6 +13,8 @@ type SessionUpdateParams = {sessionId: string; update: UpdateSessionEvent};
  */
 export class AcpClientDelivery {
     readonly reports = new ToolCallReports();
+    /** Early tool call cards (NW-566); see {@link ToolCallStarts}. */
+    readonly toolCallStarts = new ToolCallStarts();
     private readonly sessionRequests = new Map<string, Set<AbortController>>();
     private readonly closedSessions = new Set<string>();
     private readonly urlElicitations = new Map<string, {sessionId: string | null}>();
@@ -123,7 +126,8 @@ export class AcpClientDelivery {
 
     async withSessionUpdate(params: SessionUpdateParams, send: (params: SessionUpdateParams) => Promise<void>): Promise<void> {
         if (!this.canPublishSession(params.sessionId)) return;
-        const update = this.reports.prepare(params.sessionId, params.update);
+        // An item keyed by its call id continues the early card keyed by its start id.
+        const update = this.reports.prepare(params.sessionId, this.toolCallStarts.alias(params.sessionId, params.update));
         if (update === null) return;
         await send({...params, update});
         // A fresh announcement reopens a child view after its parent is resumed.
@@ -139,18 +143,24 @@ export class AcpClientDelivery {
         if (method !== acp.methods.client.session.requestPermission || !isPermissionRequestParams(params)) {
             return await this.sendRequest(method, params, options);
         }
+        // An approval for an item with an early card keeps that card's id.
+        const aliased = this.toolCallStarts.startIdFor(params.sessionId, params.toolCall.toolCallId);
+        const request = aliased === undefined ? params : {
+            ...params,
+            toolCall: {...params.toolCall, toolCallId: aliased} as typeof params.toolCall,
+        };
         // The client merges the request tool call into the stored tool call, like an update.
         // A cancelled or failed request may leave the client without these fields,
         // so the adapter then forgets the open record and sends every field again.
-        this.reports.prepare(params.sessionId, {sessionUpdate: "tool_call_update", ...params.toolCall});
+        this.reports.prepare(request.sessionId, {sessionUpdate: "tool_call_update", ...request.toolCall});
         let response: unknown;
         try {
-            response = await this.sendRequest(method, params, options);
+            response = await this.sendRequest(method, request, options);
         } catch (error) {
-            this.reports.forgetOpen(params.sessionId, params.toolCall.toolCallId);
+            this.reports.forgetOpen(request.sessionId, request.toolCall.toolCallId);
             throw error;
         }
-        if (isCancelled(response)) this.reports.forgetOpen(params.sessionId, params.toolCall.toolCallId);
+        if (isCancelled(response)) this.reports.forgetOpen(request.sessionId, request.toolCall.toolCallId);
         return response;
     }
 

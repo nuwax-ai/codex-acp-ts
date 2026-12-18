@@ -23,6 +23,8 @@ import type {
     ThreadItem,
     ModelReroutedNotification,
     ReasoningControlNotification,
+    ToolCallResolvedNotification,
+    ToolCallStartedNotification,
     ReasoningSummaryPartAddedNotification,
     ReasoningSummaryTextDeltaNotification,
     ReasoningTextDeltaNotification,
@@ -84,7 +86,7 @@ export type CompletedPlan = {
 
 type CodexFailureKind =
     | "transport_lost" | "auth_required" | "rate_limited" | "quota_exhausted" | "overloaded"
-    | "context_exhausted" | "budget_exhausted" | "input_too_large" | "policy_denied" | "bad_request"
+    | "context_exhausted" | "budget_exhausted" | "input_too_large" | "output_limit" | "policy_denied" | "bad_request"
     | "provider_error" | "internal_error";
 
 type SessionFailurePolicy = {
@@ -128,6 +130,10 @@ const SESSION_FAILURE_POLICY: Record<CodexFailureKind, SessionFailurePolicy> = {
     input_too_large: {
         category: "request",
         actions: [],
+    },
+    output_limit: {
+        category: "limit",
+        actions: ["retry"],
     },
     budget_exhausted: {
         category: "limit",
@@ -189,6 +195,7 @@ const STRING_CODEX_ERROR_CATEGORIES: Partial<Record<StringCodexErrorInfo, CodexF
     internalServerError: "internal_error",
     unauthorized: "auth_required",
     badRequest: "bad_request",
+    outputLimitExceeded: "output_limit",
     // The engine does not retry a model it cannot find (`CodexErr::retry_delay`),
     // so the user must not be offered one either: it is a request to correct,
     // not a service to wait for.
@@ -350,22 +357,22 @@ export class CodexEventHandler {
             // session instead of only rendering the error text
             // (nuwax-harness 2026-11-09 incident: the text alone was stored as
             // history and replayed forever).
-            return this.legacyContextExhaustionMeta(failure);
+            return this.legacyTerminalFailureMeta(failure);
         }
         return this.createSessionFailureMeta(failure);
     }
 
     /**
      * `_meta.codex.sessionFailure` for clients that do not understand typed
-     * session failures. Only context exhaustion is surfaced: it is the one
-     * terminal failure whose recovery is a client-side action (a new session),
-     * and other errors keep their text-only contract.
+     * session failures. Context/input exhaustion and exhausted output-limit
+     * recovery are actionable terminal failures; other errors keep their
+     * text-only contract.
      */
-    private legacyContextExhaustionMeta(
+    private legacyTerminalFailureMeta(
         failure: NonNullable<SessionState["sessionFailure"]>,
     ): Record<string, unknown> | null {
         const kind = this.failureKindById.get(failure.id);
-        if (kind !== "context_exhausted" && kind !== "input_too_large") {
+        if (kind !== "context_exhausted" && kind !== "input_too_large" && kind !== "output_limit") {
             return null;
         }
         return {
@@ -374,7 +381,7 @@ export class CodexEventHandler {
                     kind,
                     category: failure.category,
                     actions: failure.actions,
-                    message: failure.title,
+                    ...(kind === "output_limit" ? {} : {message: failure.title}),
                 },
             },
         };
@@ -710,14 +717,27 @@ export class CodexEventHandler {
                 this.latestRootTurnId = this.sessionState.currentTurnId ?? this.latestRootTurnId;
                 this.sessionState.currentTurnId = null;
                 this.sessionState.interruptTurnId = null;
-                // Any turn that does not end normally must close the tool calls it left running: the client shows
-                // them as in progress, and an ACP v1 client has no compaction tracker to fall back on. Without this
-                // an interrupted `bash`/MCP call spins until the session is reloaded.
+                // Any turn that does not end normally must close the foreground tool calls it left running: the
+                // client shows them as in progress, and an ACP v1 client has no compaction tracker to fall back on.
+                // Without this an interrupted `bash`/MCP call spins until the session is reloaded. Background
+                // processes (a command execution owning a terminal) outlive the turn: the engine reports their
+                // real completion later, so they keep `in_progress` instead of a fabricated failure
+                // (2026-12-17: a `find` moved to the background was marked failed on the output-limit
+                // failure and then flipped to completed when the process exited two minutes later).
+                // A failed turn (output limit, stream error) leaves background
+                // processes running: the engine reports their real completion
+                // later, so they are not failed here. A user interruption
+                // closes everything, as before: the client is tearing the turn
+                // down and an ACP v1 client has nothing else to end the card.
+                const failedTurn = notification.params.turn.status === "failed";
                 if (notification.params.turn.status !== "completed") {
                     const message = notification.params.turn.status === "interrupted"
                         ? "Tool call cancelled."
                         : "Tool call failed: the turn ended before it finished.";
-                    for (const update of this.sessionState.openToolCalls.finishOutstanding(message)) {
+                    const outstanding = failedTurn
+                        ? this.sessionState.openToolCalls.finishOutstandingExceptBackground(message)
+                        : this.sessionState.openToolCalls.finishOutstanding(message);
+                    for (const update of outstanding) {
                         await this.session.update(update, this.subagents.notificationSessionId(notification));
                     }
                 }
@@ -734,9 +754,11 @@ export class CodexEventHandler {
                     }
                 }
                 this.sessionState.toolCallReports.releaseOpen(this.subagents.notificationSessionId(notification));
+                this.sessionState.toolCallStarts.release(this.subagents.notificationSessionId(notification));
                 // An item that missed its item/completed (e.g. dropped by a provider restart
                 // mid-turn) must not linger past its own turn and get failed by a later restart.
-                this.sessionState.openToolCalls.clear();
+                if (failedTurn) this.sessionState.openToolCalls.clearExceptBackground();
+                else this.sessionState.openToolCalls.clear();
                 return null;
             case "thread/tokenUsage/updated":
                 return this.createUsageUpdate(notification.params);
@@ -818,6 +840,10 @@ export class CodexEventHandler {
                 return this.createModelReroutedEvent(notification.params);
             case "reasoningControl":
                 return this.createReasoningControlEvent(notification.params);
+            case "turn/toolCall/started":
+                return this.createToolCallStartedEvent(notification.params);
+            case "turn/toolCall/resolved":
+                return this.createToolCallResolvedEvent(notification.params);
             case "fuzzyFileSearch/sessionUpdated":
                 return this.renderer.render(this.itemStreams.fuzzySearches.updated(notification.params));
             case "fuzzyFileSearch/sessionCompleted":
@@ -1002,6 +1028,40 @@ export class CodexEventHandler {
      * not negotiate notices get nothing — a chat bubble would read as the
      * model's own words.
      */
+    /**
+     * nuwax-harness (NW-566) reports a tool call the moment the model names
+     * it, before its arguments exist. AIR clients (the tool call contract)
+     * get an early `in_progress` card keyed by `startId`; the confirmed
+     * item's later events are re-keyed onto it by the delivery layer.
+     * Other clients see nothing until the item itself starts, as before.
+     */
+    private createToolCallStartedEvent(params: ToolCallStartedNotification): UpdateSessionEvent | null {
+        const sessionId = this.subagents.notificationSessionId({method: "turn/toolCall/started" as const, params});
+        if (!this.sessionState.clientCapabilities.airToolCallContract) return null;
+        if (!this.sessionState.toolCallStarts.begin(sessionId, params.startId, params.tool)) return null;
+        return {
+            sessionUpdate: "tool_call",
+            toolCallId: params.startId,
+            title: params.tool,
+            status: "in_progress",
+        };
+    }
+
+    /**
+     * `linked` only records the alias. A terminal outcome resolves the early
+     * card directly; an item that already ended it wins (a denied command must
+     * not turn into a completed card because the call then handled nothing).
+     */
+    private createToolCallResolvedEvent(params: ToolCallResolvedNotification): UpdateSessionEvent | null {
+        const sessionId = this.subagents.notificationSessionId({method: "turn/toolCall/resolved" as const, params});
+        if (params.outcome === "linked") {
+            this.sessionState.toolCallStarts.link(sessionId, params.startId, params.callId);
+            return null;
+        }
+        if (params.outcome === "started") return null;
+        return this.sessionState.toolCallStarts.resolve(sessionId, params.startId, params.outcome);
+    }
+
     private createReasoningControlEvent(event: ReasoningControlNotification): UpdateSessionEvent | null {
         if (event.effective !== "vendor_default") return null;
         if (!this.supportsNotices) return null;
@@ -1330,12 +1390,18 @@ export class CodexEventHandler {
             return null;
         }
         const legacyKind = this.sessionFailureKind(params.error);
-        if (legacyKind === "context_exhausted" || legacyKind === "input_too_large") {
+        if (legacyKind === "context_exhausted" || legacyKind === "input_too_large" || legacyKind === "output_limit") {
             // Legacy clients still receive the text below, but recording the
             // failure lets `terminalFailurePromptResponse` attach the generic
             // `_meta.codex.sessionFailure` metadata (new session vs. shorten the
             // input are different actions, so the client needs both tags).
             this.recordTypedSessionFailure(params);
+        }
+        if (legacyKind === "output_limit") {
+            // Output exhaustion is actionable, but its provider message is
+            // developer-facing. Legacy clients get only the structured
+            // sessionFailure metadata, never the raw English text.
+            return null;
         }
         if (error === "usageLimitExceeded") {
             this.failure = RequestError.internalError(
@@ -1359,7 +1425,10 @@ export class CodexEventHandler {
 
     private recordTypedSessionFailure(params: ErrorNotification): void {
         const kind = this.sessionFailureKind(params.error);
-        this.recordSessionFailure(kind, params.turnId, "error", params.error.message);
+        const title = kind === "output_limit"
+            ? "The response reached its output limit before the turn completed."
+            : params.error.message;
+        this.recordSessionFailure(kind, params.turnId, "error", title);
     }
 
     private recordSessionFailure(

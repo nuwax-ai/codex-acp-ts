@@ -32,9 +32,47 @@ export class CodexSessionToolCalls {
         else if (!this.open.has(item.id)) this.start(item.id, item.type === "commandExecution" && commandUsesTerminal(item), turnId);
     }
 
-    /** Drops all tracked entries without emitting anything, e.g. when their turn ends. */
+    /**
+     * Whether the tracked item is a background process (a command execution that owns a
+     * terminal). It outlives its turn: the engine reports its real `item/completed` later,
+     * when the process exits, so a turn ending must not fabricate a `failed` terminal for it.
+     */
+    isBackground(itemId: string): boolean {
+        return this.open.get(itemId)?.hasTerminal === true;
+    }
+
+    /**
+     * Fails still-open tool calls, except background processes which keep their truthful
+     * `in_progress` state until the engine reports their completion.
+     */
+    finishOutstandingExceptBackground(message: string): UpdateSessionEvent[] {
+        const updates: UpdateSessionEvent[] = [];
+        for (const [itemId, {hasTerminal}] of this.open) {
+            if (hasTerminal) continue;
+            updates.push({
+                sessionUpdate: "tool_call_update",
+                toolCallId: itemId,
+                status: "failed",
+                content: [{type: "content", content: {type: "text", text: message}}],
+            });
+            this.open.delete(itemId);
+        }
+        return updates;
+    }
+
+    /** Drops tracked entries without emitting anything, e.g. when their turn ends. */
     clear(): void {
         this.open.clear();
+    }
+
+    /**
+     * Drops foreground entries whose turn ended; background processes stay tracked so a
+     * later process restart can still fail them and their real completion is not lost.
+     */
+    clearExceptBackground(): void {
+        for (const [itemId] of this.open) {
+            if (!this.isBackground(itemId)) this.open.delete(itemId);
+        }
     }
 
     /**

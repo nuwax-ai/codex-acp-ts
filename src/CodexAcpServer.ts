@@ -113,6 +113,7 @@ import type {QuotaMeta} from "./QuotaMeta";
 import {logger} from "./Logger";
 import {settledWithin} from "./StdUtils";
 import type {ToolCallReports} from "./ToolCallReports";
+import type {ToolCallStarts} from "./tool-calls/ToolCallStarts";
 import {AcpClientDelivery} from "./AcpClientDelivery";
 import {throwIfRequestCancelled, withRequestCancellation} from "./RequestCancellation";
 import {type AcpMcpServer, getMcpServerName, type WithAcpMcpServers} from "./McpServerConfig";
@@ -325,6 +326,8 @@ export interface SessionState extends SessionIndexTitleState {
     asyncTasks: CodexBackgroundTerminalTasks;
     compactions: CodexSessionCompactions;
     toolCallReports: ToolCallReports;
+    /** Early tool call cards keyed by start id (nuwax-harness NW-566). */
+    toolCallStarts: ToolCallStarts;
     /**
      * Tool-call items reported `item/started` but not yet `item/completed`, for item types
      * with no outstanding-item tracker of their own. A provider restart's close-out fails
@@ -1494,6 +1497,7 @@ export class CodexAcpServer {
             asyncTasks: this.createAsyncTasks(sessionId),
             compactions: new CodexSessionCompactions(),
             toolCallReports: this.clientDelivery.reports,
+            toolCallStarts: this.clientDelivery.toolCallStarts,
             openToolCalls: new CodexSessionToolCalls(),
         };
         sessionState.titleGen = new TitleGenerator(
@@ -4011,6 +4015,7 @@ export class CodexAcpServer {
             asyncTasks: this.createAsyncTasks(sessionId),
             compactions: new CodexSessionCompactions(),
             toolCallReports: this.clientDelivery.reports,
+            toolCallStarts: this.clientDelivery.toolCallStarts,
             openToolCalls: new CodexSessionToolCalls(),
         };
         sessionState.titleGen = new TitleGenerator(

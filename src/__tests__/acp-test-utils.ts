@@ -2,6 +2,7 @@ import * as acp from "@agentclientprotocol/sdk/unstable";
 import type {CreateElicitationResponse, McpServerStdio, RequestPermissionResponse} from "@agentclientprotocol/sdk/unstable";
 import {CodexAcpClient} from '../CodexAcpClient';
 import {ToolCallReports} from "../ToolCallReports";
+import {ToolCallStarts} from "../tool-calls/ToolCallStarts";
 import {CodexAppServerClient, type CodexConnectionEvent} from '../CodexAppServerClient';
 import {type CodexConnection, startCodexConnection} from "../CodexJsonRpcConnection";
 import {resolveCodexBinaryPath} from "../resolveCodexBinary";
@@ -458,6 +459,7 @@ export function createTestSessionState(overrides?: Partial<SessionState>): Sessi
         sessionTitleSource: "unknown",
         compactions: new CodexSessionCompactions(),
         toolCallReports: new ToolCallReports(),
+        toolCallStarts: new ToolCallStarts(),
         openToolCalls: new CodexSessionToolCalls(),
         subagents: new CodexSubagentEventRouter(
             sessionId,

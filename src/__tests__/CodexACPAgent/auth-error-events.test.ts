@@ -155,6 +155,52 @@ describe("CodexEventHandler - auth error events", () => {
         expect(result).toMatchObject({data: {message: modelRefusalEnvelope, codexErrorInfo: "usageLimitExceeded"}});
     });
 
+    it("maps an exhausted output limit to structured legacy failure metadata without raw English text", async () => {
+        const providerMessage = "Output token limit reached; increase max_tokens before retrying";
+        const {result, updates} = await runPromptWithError(createTestSessionState({
+            sessionId: "legacy-output-limit", account: {type: "apiKey"},
+        }), {
+            message: providerMessage, codexErrorInfo: "outputLimitExceeded", additionalDetails: null, misalignment: null,
+        });
+        expect(updates).toEqual([]);
+        expect(result).toMatchObject({
+            stopReason: "end_turn",
+            _meta: {
+                codex: {
+                    sessionFailure: {
+                        kind: "output_limit",
+                        category: "limit",
+                        actions: ["retry"],
+                    },
+                },
+            },
+        });
+        expect(JSON.stringify(result)).not.toContain(providerMessage);
+    });
+
+    it("maps an exhausted output limit to typed session failure metadata without raw English text", async () => {
+        const providerMessage = "Output token limit reached; increase max_tokens before retrying";
+        const {result} = await runPromptWithError(createTestSessionState({
+            sessionId: "typed-output-limit", account: {type: "apiKey"},
+        }), {
+            message: providerMessage, codexErrorInfo: "outputLimitExceeded", additionalDetails: null, misalignment: null,
+        }, false, typedFailureCapabilities);
+        expect(result).toMatchObject({
+            _meta: {
+                jetbrains: {
+                    air: {
+                        sessionFailure: {
+                            category: "limit",
+                            severity: "error",
+                            actions: ["retry"],
+                        },
+                    },
+                },
+            },
+        });
+        expect(JSON.stringify(result)).not.toContain(providerMessage);
+    });
+
     it.each([
         {name: "legacy error text", capabilities: undefined},
         {name: "typed failure", capabilities: typedFailureCapabilities},

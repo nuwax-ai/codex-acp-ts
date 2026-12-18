@@ -66,6 +66,7 @@ export type { RealtimeOutputModality } from "./RealtimeOutputModality";
 export type { RealtimeVoice } from "./RealtimeVoice";
 export type { RealtimeVoicesList } from "./RealtimeVoicesList";
 export type { ReasoningControlEffective } from "./ReasoningControlEffective";
+export type { ToolCallStartResolution } from "./ToolCallStartResolution";
 export type { ReasoningControlFallbackReason } from "./ReasoningControlFallbackReason";
 export type { ReasoningEffort } from "./ReasoningEffort";
 export type { ReasoningItemContent } from "./ReasoningItemContent";

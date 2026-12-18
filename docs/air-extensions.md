@@ -323,6 +323,31 @@ Rules:
 - `title` is a short label. It is not the output.
 - Streamed message text is not sent again in full when the complete message arrives. This applies to subagents too.
 
+### Early tool call cards (nuwax-harness NW-566, 2026-12-14)
+
+While the model is still writing a tool call's arguments, nothing is executable yet, so the
+bridge publishes no item. nuwax-harness reports two transient notifications instead:
+`turn/toolCall/started` (the model named a tool) and `turn/toolCall/resolved`
+(`linked`, `unconfirmed`, `not_executed`, `interrupted`). Neither is persisted or replayed.
+
+For AIR the adapter turns the start into an early card right away:
+`tool_call {toolCallId: startId, title: <tool>, status: "in_progress"}`.
+The confirmed item later arrives keyed by its **call id** (command items, approvals, output);
+the delivery layer re-keys those events onto `startId` and downgrades the item's `tool_call`
+(start) to a `tool_call_update`, so the client keeps exactly one card and only changed fields
+are sent. Permission requests for that item keep `startId` as well.
+
+- `linked` only records the alias; the item's own lifecycle ends the card.
+- `unconfirmed` / `interrupted` end the card as `failed` with a one-line reason.
+- `not_executed` ends the card as `completed` without text (for example `update_plan`,
+  which has no visible execution step).
+- A resolution after the card already ended is dropped: a denied command must not be
+  flipped to completed by a later `not_executed`.
+- Everything is forgotten when the turn ends.
+- Clients without `jetbrains.air` see nothing of this and get the item events as before.
+- Known limit: a card id is the bridge's segment id, so a thread replayed from disk shows
+  the same call under its persisted item id.
+
 ### Adapter structure
 
 - A `ToolReporter` per Codex item type reads the event once and produces `ToolFacts`.

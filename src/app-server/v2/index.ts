@@ -449,6 +449,8 @@ export type { RateLimitWindow } from "./RateLimitWindow";
 export type { RawResponseCompletedNotification } from "./RawResponseCompletedNotification";
 export type { RawResponseItemCompletedNotification } from "./RawResponseItemCompletedNotification";
 export type { ReasoningControlNotification } from "./ReasoningControlNotification";
+export type { ToolCallStartedNotification } from "./ToolCallStartedNotification";
+export type { ToolCallResolvedNotification } from "./ToolCallResolvedNotification";
 export type { ReasoningEffortOption } from "./ReasoningEffortOption";
 export type { ReasoningSummaryPartAddedNotification } from "./ReasoningSummaryPartAddedNotification";
 export type { ReasoningSummaryTextDeltaNotification } from "./ReasoningSummaryTextDeltaNotification";

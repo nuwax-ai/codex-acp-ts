@@ -362,6 +362,33 @@ describe("session compaction", () => {
         expect(dump).toContain("terminal_exit");
     });
 
+    it("keeps a background command in progress when its turn fails, until the engine completes it", async () => {
+        // 2026-12-17: a `find` that moved to the background outlived an output-limit
+        // failure; failing it here and completing it two minutes later flipped the card.
+        const fixture = await createFixture({});
+        await sendNotifications(fixture, [
+            {
+                method: "item/started",
+                params: {threadId: sessionId, turnId, startedAtMs: 0, item: commandExecutionItem()},
+            },
+            {method: "turn/completed", params: {threadId: sessionId, turn: createTurn("failed")}},
+        ]);
+        let dump = JSON.stringify(await fixture.getAcpConnectionDump([]));
+        expect(dump).not.toContain("Tool call failed: the turn ended before it finished.");
+        expect(dump).not.toContain("terminal_exit");
+
+        // The engine reports the real completion later; it lands on the same card.
+        await sendNotifications(fixture, [
+            {
+                method: "item/completed",
+                params: {threadId: sessionId, turnId, completedAtMs: 1, item: {...commandExecutionItem(), status: "completed"}},
+            },
+        ]);
+        dump = JSON.stringify(await fixture.getAcpConnectionDump([]));
+        expect(dump).toMatch(/status\\\": \\\"completed/);
+        expect(dump).not.toMatch(/status\\\": \\\"failed/);
+    });
+
     it("does not fail tool calls of a turn that completed normally", async () => {
         const fixture = await createFixture({});
         await sendNotifications(fixture, [
