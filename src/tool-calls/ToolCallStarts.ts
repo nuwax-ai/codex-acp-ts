@@ -87,14 +87,40 @@ export class ToolCallStarts {
         return this.startByCallId.get(this.key(sessionId, toolCallId));
     }
 
-    /** Forgets the signals of a session when its turn ends. */
-    release(sessionId: string): void {
+    /**
+     * Forgets the signals of a session when its turn ends. `keepCallIds` are
+     * background tool calls retained across a failed turn: their early-card
+     * aliases must stay alive until the engine reports the real completion.
+     */
+    release(sessionId: string, keepCallIds: ReadonlySet<string> = new Set()): void {
         const prefix = `${sessionId}\u0000`;
-        for (const key of [...this.byStart.keys()]) {
-            if (key.startsWith(prefix)) this.byStart.delete(key);
+        for (const [key, start] of [...this.byStart]) {
+            if (!key.startsWith(prefix)) continue;
+            if (start.callId !== undefined && keepCallIds.has(start.callId)) continue;
+            this.byStart.delete(key);
         }
-        for (const key of [...this.startByCallId.keys()]) {
-            if (key.startsWith(prefix)) this.startByCallId.delete(key);
+        for (const [key, startId] of [...this.startByCallId]) {
+            if (!key.startsWith(prefix)) continue;
+            const start = this.byStart.get(this.key(sessionId, startId));
+            if (start === undefined || start.callId === undefined || !keepCallIds.has(start.callId)) {
+                this.startByCallId.delete(key);
+            }
         }
+    }
+
+    /** Drops the alias of one background call after its real item completion. */
+    releaseCall(sessionId: string, callId: string): void {
+        const callKey = this.key(sessionId, callId);
+        const startId = this.startByCallId.get(callKey);
+        if (startId === undefined) return;
+        this.startByCallId.delete(callKey);
+        const startKey = this.key(sessionId, startId);
+        if (this.byStart.get(startKey)?.callId === callId) this.byStart.delete(startKey);
+    }
+
+    /** Forgets every early-card alias when the session event handler is disposed. */
+    clear(): void {
+        this.byStart.clear();
+        this.startByCallId.clear();
     }
 }

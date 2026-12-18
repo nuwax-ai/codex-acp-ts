@@ -21,6 +21,28 @@ function createHarness(capabilitiesMeta: Record<string, unknown> = {jetbrains: {
     return {state, updates, emit, connection};
 }
 
+function createDeliveringHarness() {
+    const updates: unknown[] = [];
+    const connection = {
+        notify: vi.fn(async (_method: unknown, params: {update?: unknown}) => {
+            if (params?.update !== undefined) updates.push(params.update);
+        }),
+        request: vi.fn(),
+    } as unknown as AcpClientConnection;
+    // The real server hands handlers the delivery connection and shares its
+    // ToolCallStarts registry; the raw test connection bypasses aliasing.
+    const delivery = new AcpClientDelivery(connection);
+    const state = createTestSessionState({toolCallStarts: delivery.toolCallStarts});
+    state.clientCapabilities = (state.clientCapabilities.constructor as typeof import("../tool-calls/ClientCapabilities").ClientCapabilities)
+        .from({_meta: {jetbrains: {air: {version: 1}}}});
+    const handler = createTestEventHandler(delivery.asClientConnection(), state);
+    return {
+        state,
+        updates,
+        emit: (notification: ServerNotification) => handler.handleSessionScopedNotification(notification),
+    };
+}
+
 const started = (startId: string, tool: string): ServerNotification => ({
     method: "turn/toolCall/started",
     params: {threadId: "session-id", turnId: "turn-1", startId, tool, callId: null},
@@ -29,6 +51,38 @@ const resolved = (startId: string, callId: string | null, outcome: "linked" | "u
     method: "turn/toolCall/resolved",
     params: {threadId: "session-id", turnId: "turn-1", startId, callId, outcome},
 });
+
+function commandItem(status: "inProgress" | "completed" = "inProgress") {
+    return {
+        type: "commandExecution" as const,
+        id: "call-bg",
+        pluginId: null,
+        scriptPath: null,
+        command: "sleep 600",
+        cwd: "/workspace",
+        processId: "42",
+        source: "unifiedExecStartup" as const,
+        status,
+        commandActions: [],
+        aggregatedOutput: null,
+        exitCode: null,
+        durationMs: null,
+    };
+}
+
+function turn(status: "failed" | "completed" | "interrupted") {
+    return {
+        id: "turn-1",
+        items: [],
+        rootTurnId: null,
+        itemsView: "full" as const,
+        status,
+        error: null,
+        startedAt: null,
+        completedAt: null,
+        durationMs: null,
+    };
+}
 
 describe("tool call start signals (nuwax-harness NW-566)", () => {
     it("shows an early in-progress card for AIR clients and resolves it without an item", async () => {
@@ -66,6 +120,45 @@ describe("tool call start signals (nuwax-harness NW-566)", () => {
         await emit(started("seg-0", "exec_command"));
         await emit(resolved("seg-0", "call_abc", "interrupted"));
         expect(updates).toEqual([]);
+    });
+
+    it("keeps an early card's alias alive for a background call across a failed turn", async () => {
+        const {state, updates, emit} = createDeliveringHarness();
+        state.currentTurnId = "turn-1";
+        await emit(started("seg-bg", "exec_command"));
+        await emit(resolved("seg-bg", "call-bg", "linked"));
+        await emit({
+            method: "item/started",
+            params: {threadId: "session-id", turnId: "turn-1", startedAtMs: 0, item: commandItem()},
+        });
+        await emit({
+            method: "turn/completed",
+            params: {threadId: "session-id", turn: turn("failed")},
+        });
+        // The failed turn must not fabricate a failure for the terminal-owning
+        // background call, and its alias must survive until real completion.
+        expect(updates.some(update => (update as {status?: unknown}).status === "failed")).toBe(false);
+        expect(state.toolCallStarts.startIdFor("session-id", "call-bg")).toBe("seg-bg");
+
+        updates.length = 0;
+        await emit({
+            method: "item/completed",
+            params: {
+                threadId: "session-id",
+                turnId: "turn-1",
+                completedAtMs: 1,
+                item: commandItem("completed"),
+            },
+        });
+        // The late completion lands on the early card, not a second raw-id card.
+        expect(updates).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "seg-bg",
+            status: "completed",
+        }));
+        expect(updates.some(update => (update as {toolCallId?: unknown}).toolCallId === "call-bg")).toBe(false);
+        // The alias is forgotten after the real completion.
+        expect(state.toolCallStarts.startIdFor("session-id", "call-bg")).toBeUndefined();
     });
 });
 

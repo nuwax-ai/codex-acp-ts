@@ -41,6 +41,11 @@ export class CodexSessionToolCalls {
         return this.open.get(itemId)?.hasTerminal === true;
     }
 
+    /** IDs of the background processes that will outlive the current turn. */
+    backgroundIds(): string[] {
+        return [...this.open].filter(([, entry]) => entry.hasTerminal).map(([itemId]) => itemId);
+    }
+
     /**
      * Fails still-open tool calls, except background processes which keep their truthful
      * `in_progress` state until the engine reports their completion.
