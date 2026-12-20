@@ -73,15 +73,28 @@ export class CodexSessionToolCalls {
     }
 
     /**
-     * Marks command executions as background only when the engine's live
-     * terminal list confirms both itemId and processId. Without a queryable
-     * engine (unit-level handler harnesses), the processId itself is used.
+     * Promotes command executions to background when the engine's live
+     * terminal list confirms both itemId and processId. A previously confirmed
+     * background process stays confirmed: an empty list or a failed query only
+     * means liveness is unknown, never that the process failed. Without a
+     * queryable engine (unit-level handler harnesses), the candidate processId
+     * itself promotes the command.
      */
     applyConfirmedLiveProcesses(live: ReadonlyMap<string, string> | undefined): void {
         for (const [itemId, entry] of this.open) {
-            entry.background = entry.processId !== undefined
-                && (live === undefined || live.get(itemId) === entry.processId);
+            if (entry.background || entry.processId === undefined) continue;
+            if (live === undefined || live.get(itemId) === entry.processId) {
+                entry.background = true;
+            }
         }
+    }
+
+    /** Whether this turn has unconfirmed command candidates that need the live terminal list. */
+    needsLiveConfirmation(): boolean {
+        for (const entry of this.open.values()) {
+            if (!entry.background && entry.processId !== undefined) return true;
+        }
+        return false;
     }
 
     /** Whether an item is still open (started or restored, not completed). */

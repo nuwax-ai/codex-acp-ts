@@ -92,6 +92,7 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
         const calls = new CodexSessionToolCalls();
         calls.start("echo-fg", {hasTerminal: true, processId: "42", turnId: "turn-1"});
         calls.start("bg-live", {hasTerminal: true, processId: "84", turnId: "turn-1"});
+        expect(calls.needsLiveConfirmation()).toBe(true);
 
         calls.applyConfirmedLiveProcesses(new Map([
             ["echo-fg", "different-process"],
@@ -99,12 +100,15 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
         ]));
         expect(calls.isBackground("echo-fg")).toBe(false);
         expect(calls.isBackground("bg-live")).toBe(true);
+        expect(calls.needsLiveConfirmation()).toBe(true);
 
         calls.applyConfirmedLiveProcesses(new Map());
-        expect(calls.isBackground("bg-live")).toBe(false);
+        expect(calls.isBackground("echo-fg")).toBe(false);
+        expect(calls.isBackground("bg-live")).toBe(true);
 
         calls.applyConfirmedLiveProcesses(undefined);
         expect(calls.isBackground("echo-fg")).toBe(true);
         expect(calls.isBackground("bg-live")).toBe(true);
+        expect(calls.needsLiveConfirmation()).toBe(false);
     });
 });

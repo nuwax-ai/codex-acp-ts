@@ -568,6 +568,62 @@ describe("Codex background terminal tasks", () => {
         expect(fixture.terminate).not.toHaveBeenCalled();
         expect(fixture.updates).toEqual([]);
     });
+
+    it.each([true, false])(
+        "does not list terminals for a turn without pending candidates (enabled=%s)",
+        async enabled => {
+            const fixture = createFixture(enabled);
+            await fixture.tasks.handleNotification(turnCompleted("thread-1"), "thread-1");
+            expect(fixture.list).not.toHaveBeenCalled();
+        },
+    );
+
+    it("keeps the confirmed live snapshot when a later list query fails", async () => {
+        const fixture = createFixture();
+        fixture.list
+            .mockResolvedValueOnce(page([terminal()]))
+            .mockRejectedValueOnce(new Error("temporary list failure"));
+
+        await fixture.tasks.reconcile();
+        expect(fixture.tasks.confirmedLiveProcesses("thread-1")?.get("command-1")).toBe("42");
+
+        await fixture.tasks.reconcile();
+        expect(fixture.tasks.confirmedLiveProcesses("thread-1")?.get("command-1")).toBe("42");
+    });
+
+    it("does not let an old engine's query failure clear the replacement snapshot", async () => {
+        const fixture = createFixture(false);
+        const oldListing = deferred<ThreadBackgroundTerminalsListResponse>();
+        fixture.list.mockReturnValueOnce(oldListing.promise);
+        const oldCapture = fixture.tasks.handleNotification(
+            turnCompleted("thread-1"),
+            "thread-1",
+            undefined,
+            true,
+        );
+
+        const replacementList = vi.fn().mockResolvedValue(page([
+            terminal({itemId: "command-new", processId: "84"}),
+        ]));
+        const replacement = {
+            backgroundTerminalPages: CodexAppServerClient.prototype.backgroundTerminalPages,
+            threadBackgroundTerminalsList: replacementList,
+        } as unknown as CodexAppServerClient;
+        fixture.tasks.prepareForAppServerReplacement();
+        fixture.tasks.setAppServer(replacement);
+        await fixture.tasks.handleNotification(
+            turnCompleted("thread-1"),
+            "thread-1",
+            undefined,
+            true,
+        );
+        expect(fixture.tasks.confirmedLiveProcesses("thread-1")?.get("command-new")).toBe("84");
+
+        oldListing.reject(new Error("old engine list failed"));
+        await oldCapture;
+        expect(fixture.tasks.confirmedLiveProcesses("thread-1")?.get("command-new")).toBe("84");
+        expect(replacementList).toHaveBeenCalledOnce();
+    });
 });
 
 function createFixture(

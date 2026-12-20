@@ -560,10 +560,15 @@ export class CodexEventHandler {
             updateEvent = await this.createUpdateEvent(notification);
         }
         if (!handledBySubagents) {
+            const threadId = (notification.params as {threadId?: unknown}).threadId;
+            const needsLiveConfirmation = notification.method === "turn/completed"
+                && typeof threadId === "string"
+                && this.openToolCalls(threadId).needsLiveConfirmation();
             await this.sessionState.asyncTasks.handleNotification(
                 notification,
                 this.subagents.notificationSessionId(notification),
                 toolCallTitle(updateEvent),
+                needsLiveConfirmation,
             );
         }
         if (handledBySubagents) return;
