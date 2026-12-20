@@ -50,7 +50,9 @@ ACP 宿主 ──stdio──> nuwax-harness-acp-ts 适配器 ──JSON-RPC─�
 
 **思考行为(`NUWAX_THINKING_CONFIG`、`thinking_effort_style`、关思考的省略回退与
 "本轮使用厂商默认"提示、Chat 线内联 `<think>` 自动拆分)需要引擎 ≥0.18.87 且适配器 ≥1.2.73**
-(当前 1.2.79 锁定引擎 0.18.93;1.2.79 修复后台调用早卡别名跨 prompt 退出与后续成功轮保留到真实
+(当前 1.2.80 锁定引擎 0.18.94;1.2.80/0.18.94 继续收口后台工具卡生命周期:按引擎存活列表确认
+后台进程、跨成功轮/失败轮/provider 重启/自动崩溃收尾与早卡别名释放、后台列表查询有界等待,
+并修复 WebSocket 截断恢复重发完整历史、`tool_search_call` 未完成 Done 不确认;1.2.79 修复后台调用早卡别名跨 prompt 退出与后续成功轮保留到真实
 `item/completed`;0.18.93 收紧截断恢复:显式未完成的工具 Done 不再确认、typed 截断补齐
 PostModelRequest 用量与压缩边界。0.18.92 带 `NUWAX_OUTPUT_CONTINUATION`,0.18.91 起输出超限为结构化
 `outputLimitExceeded`、工具调用被截断可同轮恢复、并发出工具调用开始信号——分别需要适配器 ≥1.2.78
