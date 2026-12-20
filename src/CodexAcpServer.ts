@@ -1886,9 +1886,10 @@ export class CodexAcpServer {
 
     /**
      * Fails every tool call this session's tracker still has open (a provider restart's
-     * dead app-server process never sent `item/completed` for it). No-op if nothing is open, e.g.
-     * every item on the cut-off turn already completed before the restart. Runs on v1 and v2
-     * alike -- `ACPSessionConnection.update()` renders each accordingly.
+     * dead app-server process never sent `item/completed` for it). Covers foreground calls
+     * of a cut-off turn and background commands retained from a failed turn that already
+     * ended. No-op if nothing is open, e.g. every item already completed before the restart.
+     * Runs on v1 and v2 alike -- `ACPSessionConnection.update()` renders each accordingly.
      */
     private async finishOutstandingToolCalls(session: SessionState): Promise<void> {
         const updates = session.openToolCalls.finishOutstanding(
@@ -1900,6 +1901,12 @@ export class CodexAcpServer {
         const connection = new ACPSessionConnection(this.connection, session.sessionId);
         for (const update of updates) {
             await connection.update(update);
+            if (update.sessionUpdate === "tool_call_update") {
+                // The old engine is gone; a later item/completed cannot arrive.
+                // Release the early-card alias only after its terminal update
+                // was routed to the original start id.
+                session.toolCallStarts.releaseCall(session.sessionId, update.toolCallId);
+            }
         }
     }
 
@@ -2499,13 +2506,17 @@ export class CodexAcpServer {
                 // mistaken for the cut-off one and cancelled instead.
                 await previousClient.waitForSessionNotifications(session.sessionId);
                 if (session.subagents instanceof StandardSubagentEventRouter) session.subagents = this.createSubagentRouter(session.sessionId);
-                if (session.codexReportedRunningTurnId !== null) {
+                const interruptedTurn = session.codexReportedRunningTurnId !== null;
+                if (interruptedTurn) {
                     session.codexReportedRunningTurnId = null;
-                    // the dead process's EOF drops `item/completed` for anything still open on
-                    // the cut-off turn (v1 + v2), leaving the client with a spinner forever. Fail
-                    // those tool calls -- and end their terminals -- before the turn's own
-                    // idle/cancelled close-out below.
-                    await this.finishOutstandingToolCalls(session);
+                }
+                // The dead process's EOF drops `item/completed` for anything still open:
+                // foreground work on an interrupted turn, or a background call retained
+                // from a failed turn that already ended (no foreground turn remains then).
+                // Fail those tool calls -- and end their terminals -- before the turn's own
+                // idle/cancelled close-out below.
+                await this.finishOutstandingToolCalls(session);
+                if (interruptedTurn) {
                     await this.reportCodexTurnState(session.sessionId, {state: "idle", stopReason: "cancelled"});
                 }
 

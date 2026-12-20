@@ -13,6 +13,7 @@ import {
     itemCompleted,
     turnStarted,
     turnCompleted,
+    turnFinished,
     agentMessageDelta,
     settle,
     stateUpdates,
@@ -259,10 +260,10 @@ describe('provider restart reinstalls the baseline turn tracker', () => {
 });
 
 /**
- * The cut-off turn's still-open tool calls never get `item/completed` -- the old app-server
- * process's EOF drops it -- so without this fix they stay `in_progress` forever. The restart
- * close-out must fail them (and end any open terminal) before the turn's own idle/cancelled
- * state, on both v1 and v2, and must not touch a tool call that already completed.
+ * A cut-off turn's or failed turn's still-open tool calls never get `item/completed` -- the old
+ * app-server process's EOF drops it -- so without this fix they stay `in_progress` forever. The
+ * restart close-out must fail them (and end any open terminal) before the turn's own
+ * idle/cancelled state, on both v1 and v2, and must not touch a tool call that already completed.
  */
 describe('provider restart fails outstanding tool calls left open by the cut-off turn (D2)', () => {
     let closeClient: (() => void) | null = null;
@@ -405,5 +406,61 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             (update as {toolCallId: string, status?: string}).toolCallId === "exec-1"
             && (update as {status?: string}).status === "failed",
         )).toBe(false);
+    });
+
+    it('v1 AIR: fails a failed-turn background early card when the provider restarts, using its early id', async () => {
+        const client = await connectSession(1, {
+            v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+        });
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-bg"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", callId: "call-bg", outcome: "linked"},
+        });
+        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-bg"));
+        await settle();
+        const updatesBeforeRestart = client.transcript.flatMap(entry =>
+            "sessionUpdate" in entry ? [entry.sessionUpdate] : []);
+        expect(updatesBeforeRestart).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call",
+            toolCallId: "seg-bg",
+            status: "in_progress",
+        }));
+
+        client.emit(turnFinished("failed", "turn-bg"));
+        await settle();
+        // The failed turn keeps its background terminal running; it must not be failed early.
+        expect(toolCallUpdates(client.transcript).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "seg-bg"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acp.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        const afterRestart = toolCallUpdates(client.transcript.slice(beforeRestart));
+        expect(afterRestart).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "seg-bg",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the nuwax-harness process exited before it finished.",
+            }}],
+        }));
+        expect(afterRestart.some(update =>
+            (update as {toolCallId?: string}).toolCallId === "call-bg",
+        )).toBe(false);
+        const delivery = (client.agent as any).clientDelivery;
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-bg")).toBeUndefined();
     });
 });
