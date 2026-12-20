@@ -7,9 +7,11 @@ export const PLAIN_TOOL_CALL_ITEM_TYPES = new Set<ThreadItem["type"]>([
     "fileChange", "commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView", "imageGeneration",
 ]);
 
-/** A command execution with a real process id is a background process that outlives its turn. */
-export function isBackgroundCommandExecution(item: ThreadItem): boolean {
-    return item.type === "commandExecution" && typeof item.processId === "string" && item.processId.length > 0;
+/** The engine-assigned process id of a command execution, when it has one. */
+export function commandProcessId(item: ThreadItem): string | undefined {
+    return item.type === "commandExecution" && typeof item.processId === "string" && item.processId.length > 0
+        ? item.processId
+        : undefined;
 }
 
 /**
@@ -23,17 +25,24 @@ export function isBackgroundCommandExecution(item: ThreadItem): boolean {
 export class CodexSessionToolCalls {
     private readonly open = new Map<string, {
         hasTerminal: boolean;
-        /** A command execution with a real process id outlives its turn. */
+        /** Engine-confirmed live background process; retained across turn endings. */
         background: boolean;
+        /** Engine-assigned process id, matched against the live background terminal list. */
+        processId?: string;
         turnId?: string;
     }>();
 
     start(
         itemId: string,
-        options: {hasTerminal: boolean; background: boolean; turnId?: string},
+        options: {hasTerminal: boolean; background?: boolean; processId?: string; turnId?: string},
     ): void {
-        const {hasTerminal, background, turnId} = options;
-        this.open.set(itemId, {hasTerminal, background, ...(turnId !== undefined ? {turnId} : {})});
+        const {hasTerminal, background = false, processId, turnId} = options;
+        this.open.set(itemId, {
+            hasTerminal,
+            background,
+            ...(processId !== undefined ? {processId} : {}),
+            ...(turnId !== undefined ? {turnId} : {}),
+        });
     }
 
     complete(itemId: string): void {
@@ -44,22 +53,35 @@ export class CodexSessionToolCalls {
         if (!PLAIN_TOOL_CALL_ITEM_TYPES.has(item.type)) return;
         if (completed) this.complete(item.id);
         else if (!this.open.has(item.id)) {
+            const processId = commandProcessId(item);
             this.start(item.id, {
                 hasTerminal: item.type === "commandExecution" && commandUsesTerminal(item),
-                background: isBackgroundCommandExecution(item),
+                ...(processId !== undefined ? {processId} : {}),
                 ...(turnId !== undefined ? {turnId} : {}),
             });
         }
     }
 
     /**
-     * Whether the tracked item is a background process: a command execution with a
-     * real `processId`. It outlives its turn: the engine reports its real
-     * `item/completed` later, when the process exits, so a turn ending must not
-     * fabricate a `failed` terminal for it.
+     * Whether the engine confirmed this command as a live background process at
+     * the turn boundary (matched by itemId and processId). It outlives its turn:
+     * the engine reports its real `item/completed` later, when the process exits,
+     * so a turn ending must not fabricate a `failed` terminal for it.
      */
     isBackground(itemId: string): boolean {
         return this.open.get(itemId)?.background === true;
+    }
+
+    /**
+     * Marks command executions as background only when the engine's live
+     * terminal list confirms both itemId and processId. Without a queryable
+     * engine (unit-level handler harnesses), the processId itself is used.
+     */
+    applyConfirmedLiveProcesses(live: ReadonlyMap<string, string> | undefined): void {
+        for (const [itemId, entry] of this.open) {
+            entry.background = entry.processId !== undefined
+                && (live === undefined || live.get(itemId) === entry.processId);
+        }
     }
 
     /** Whether an item is still open (started or restored, not completed). */

@@ -1054,6 +1054,61 @@ describe("app-server recovery", () => {
         expect(secondFinish).toHaveBeenCalledWith("failed");
     });
 
+    it("fails a retained background early card of an idle AIR session when the app-server crashes", async () => {
+        const fixture = createRecoveryFixture();
+        await initialize(fixture, true);
+        const {sessionId} = await fixture.agent.newSession({cwd: "/work", mcpServers: []});
+
+        fixture.current().rpc.notify({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", tool: "exec_command", callId: null},
+        });
+        fixture.current().rpc.notify({
+            method: "turn/toolCall/resolved",
+            params: {
+                threadId: sessionId, turnId: "turn-bg", startId: "seg-bg",
+                callId: "call-bg", outcome: "linked",
+            },
+        });
+        fixture.current().rpc.notify({
+            method: "item/started",
+            params: {
+                threadId: sessionId,
+                turnId: "turn-bg",
+                startedAtMs: 0,
+                item: {
+                    ...command("inProgress"),
+                    id: "call-bg",
+                    processId: "42",
+                    source: "unifiedExecStartup",
+                },
+            },
+        });
+        await vi.waitFor(() => expect(fixture.updates()).toContainEqual(expect.objectContaining({
+            sessionId,
+            update: expect.objectContaining({
+                sessionUpdate: "tool_call",
+                toolCallId: "seg-bg",
+                status: "in_progress",
+            }),
+        })));
+
+        await fixture.kill();
+
+        await vi.waitFor(() => expect(fixture.updates()).toContainEqual(expect.objectContaining({
+            sessionId,
+            update: expect.objectContaining({
+                sessionUpdate: "tool_call_update",
+                toolCallId: "seg-bg",
+                status: "failed",
+                content: [{type: "content", content: {
+                    type: "text",
+                    text: "Tool call failed: the nuwax-harness process exited before it finished.",
+                }}],
+            }),
+        })));
+    });
+
     it("does not fail a provider update for a session that the agent refuses to open", async () => {
         const fixture = createRecoveryFixture({env: {CODEX_ACP_APP_SERVER_CRASH_LIMIT: "10"}});
         await initialize(fixture);

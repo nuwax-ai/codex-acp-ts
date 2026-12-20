@@ -45,7 +45,7 @@ import {DynamicToolReporter} from "./tool-calls/reporters/DynamicToolReporter";
 import {FileChangeReporter} from "./tool-calls/reporters/FileChangeReporter";
 import {FileCitationStream, renderFileCitations} from "./CodexFileCitations";
 import {CodexItemStreamState} from "./CodexItemStreamState";
-import {isBackgroundCommandExecution, PLAIN_TOOL_CALL_ITEM_TYPES} from "./CodexSessionToolCalls";
+import {commandProcessId, PLAIN_TOOL_CALL_ITEM_TYPES} from "./CodexSessionToolCalls";
 import {ImageGenerationReporter} from "./tool-calls/reporters/ImageGenerationReporter";
 import {ImageViewReporter} from "./tool-calls/reporters/ImageViewReporter";
 import {McpToolReporter} from "./tool-calls/reporters/McpToolReporter";
@@ -724,10 +724,17 @@ export class CodexEventHandler {
                 this.latestRootTurnId = this.sessionState.currentTurnId ?? this.latestRootTurnId;
                 this.sessionState.currentTurnId = null;
                 this.sessionState.interruptTurnId = null;
+                // unified exec assigns processId to every command at startup, so
+                // processId alone does not mean background. Retain only commands
+                // that the engine's live background-terminal list confirms by
+                // itemId and processId at this turn boundary.
+                this.openToolCalls(notification.params.threadId).applyConfirmedLiveProcesses(
+                    this.sessionState.asyncTasks.confirmedLiveProcesses(notification.params.threadId),
+                );
                 // Any turn that does not end normally must close the foreground tool calls it left running: the
                 // client shows them as in progress, and an ACP v1 client has no compaction tracker to fall back on.
                 // Without this an interrupted `bash`/MCP call spins until the session is reloaded. Background
-                // processes (a command execution with a processId) outlive the turn: the engine reports their
+                // processes (confirmed live in the background-terminal list) outlive the turn: the engine reports their
                 // real completion later, so they keep `in_progress` instead of a fabricated failure
                 // (2026-12-17: a `find` moved to the background was marked failed on the output-limit
                 // failure and then flipped to completed when the process exited two minutes later).
@@ -1340,8 +1347,12 @@ export class CodexEventHandler {
     private trackOpenToolCall(item: ThreadItem, threadId: string, turnId: string): void {
         if (!PLAIN_TOOL_CALL_ITEM_TYPES.has(item.type)) return;
         const hasTerminal = item.type === "commandExecution" && commandUsesTerminal(item);
-        const background = isBackgroundCommandExecution(item);
-        this.openToolCalls(threadId).start(item.id, {hasTerminal, background, turnId});
+        const processId = commandProcessId(item);
+        this.openToolCalls(threadId).start(item.id, {
+            hasTerminal,
+            ...(processId !== undefined ? {processId} : {}),
+            turnId,
+        });
     }
 
     private async updatePlan(event: TurnPlanUpdatedNotification): Promise<UpdateSessionEvent> {

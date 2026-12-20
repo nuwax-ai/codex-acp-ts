@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import type {UpdateSessionEvent} from "../ACPSessionConnection";
 import type {ThreadItem} from "../app-server/v2";
-import {CodexSessionToolCalls, isBackgroundCommandExecution} from "../CodexSessionToolCalls";
+import {CodexSessionToolCalls, commandProcessId} from "../CodexSessionToolCalls";
 
 function toolCallUpdate(update: UpdateSessionEvent) {
     if (update.sessionUpdate !== "tool_call_update") throw new Error(`expected tool_call_update, got ${update.sessionUpdate}`);
@@ -75,16 +75,36 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
         expect(calls.isBackground("foreground-bash")).toBe(false);
     });
 
-    it("recognizes only command executions with a non-empty processId as background", () => {
+    it("extracts only a non-empty processId from command executions", () => {
         const command = (processId: unknown) => ({
             type: "commandExecution",
             processId,
         }) as unknown as ThreadItem;
 
-        expect(isBackgroundCommandExecution(command("42"))).toBe(true);
-        expect(isBackgroundCommandExecution(command(""))).toBe(false);
-        expect(isBackgroundCommandExecution(command(null))).toBe(false);
-        expect(isBackgroundCommandExecution(command(undefined))).toBe(false);
-        expect(isBackgroundCommandExecution({type: "fileChange"} as unknown as ThreadItem)).toBe(false);
+        expect(commandProcessId(command("42"))).toBe("42");
+        expect(commandProcessId(command(""))).toBeUndefined();
+        expect(commandProcessId(command(null))).toBeUndefined();
+        expect(commandProcessId(command(undefined))).toBeUndefined();
+        expect(commandProcessId({type: "fileChange"} as unknown as ThreadItem)).toBeUndefined();
+    });
+
+    it("keeps only commands confirmed live by itemId and processId at the turn boundary", () => {
+        const calls = new CodexSessionToolCalls();
+        calls.start("echo-fg", {hasTerminal: true, processId: "42", turnId: "turn-1"});
+        calls.start("bg-live", {hasTerminal: true, processId: "84", turnId: "turn-1"});
+
+        calls.applyConfirmedLiveProcesses(new Map([
+            ["echo-fg", "different-process"],
+            ["bg-live", "84"],
+        ]));
+        expect(calls.isBackground("echo-fg")).toBe(false);
+        expect(calls.isBackground("bg-live")).toBe(true);
+
+        calls.applyConfirmedLiveProcesses(new Map());
+        expect(calls.isBackground("bg-live")).toBe(false);
+
+        calls.applyConfirmedLiveProcesses(undefined);
+        expect(calls.isBackground("echo-fg")).toBe(true);
+        expect(calls.isBackground("bg-live")).toBe(true);
     });
 });

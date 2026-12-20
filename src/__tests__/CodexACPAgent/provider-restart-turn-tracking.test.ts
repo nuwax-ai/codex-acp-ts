@@ -41,6 +41,17 @@ function backgroundCommandExecutionItem(
     };
 }
 
+function confirmLiveBackground(client: PromptSession, ...itemIds: string[]) {
+    client.setCodexResponse("thread/backgroundTerminals/list", async () => ({
+        data: itemIds.map(itemId => ({
+            itemId,
+            processId: "42",
+            command: "sleep 12",
+        })),
+        nextCursor: null,
+    }));
+}
+
 function agentMessageChunks(transcript: PromptSession['transcript']) {
     return transcript.flatMap(entry => "sessionUpdate" in entry ? [entry.sessionUpdate] : [])
         .filter(update => update.sessionUpdate === "agent_message_chunk");
@@ -424,6 +435,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
         });
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "call-bg");
 
         client.emit(turnStarted("turn-bg"));
         client.emit({
@@ -480,6 +492,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
         });
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "call-bg");
 
         client.emit(turnStarted("turn-bg"));
         client.emit({
@@ -529,6 +542,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
         });
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "call-bg");
 
         client.emit(turnStarted("turn-failed"));
         client.emit({
@@ -651,6 +665,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
     it('v2: fails a background command from a completed turn after the provider restarts', async () => {
         const client = await connectSession(2);
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "call-bg");
 
         client.emit(turnStarted("turn-bg"));
         client.emit(itemStarted(backgroundCommandExecutionItem("call-bg"), "turn-bg"));
@@ -699,6 +714,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
         });
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "call-old");
 
         client.emit(turnStarted("turn-old"));
         client.emit({
@@ -752,6 +768,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
     it('v2: an unowned failed turn closes its foreground command but keeps an older background process', async () => {
         const client = await connectSession(2);
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "bg-old");
 
         client.emit(turnStarted("turn-old"));
         client.emit(itemStarted(backgroundCommandExecutionItem("bg-old"), "turn-old"));
@@ -805,6 +822,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
     it('v2: a prompt-owned failed turn closes its foreground command but keeps an older background process', async () => {
         const client = await connectSession(2);
         closeClient = () => client.connection.close();
+        confirmLiveBackground(client, "bg-old");
 
         const first = client.sendPrompt([{type: "text", text: "Start a background process"}]);
         await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(1));
@@ -863,6 +881,58 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
         expect(backgroundUpdates.at(-1)).toMatchObject({status: "completed"});
         expect(backgroundUpdates.some(update =>
             (update as {status?: string}).status === "failed",
+        )).toBe(false);
+    });
+
+    it('v2: a failed turn closes a foreground command with processId when item/completed is missing', async () => {
+        const client = await connectSession(2);
+        closeClient = () => client.connection.close();
+        // The engine's live background list is empty: this `echo` exited in
+        // its foreground turn even though its item/started carried processId.
+
+        client.emit(turnStarted("turn-fail"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("echo-fg"), "turn-fail"));
+        await settle();
+        client.emit(turnFinished("failed", "turn-fail"));
+        await settle();
+
+        const updates = toolCallUpdates(client.transcript);
+        expect(updates).toContainEqual(expect.objectContaining({
+            toolCallId: "echo-fg",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the turn ended before it finished.",
+            }}],
+        }));
+        expect(JSON.stringify(client.transcript))
+            .not.toContain("nuwax-harness process exited before it finished");
+    });
+
+    it('v2: a completed turn drops an exited processId command so a later restart does not fail it', async () => {
+        const client = await connectSession(2);
+        closeClient = () => client.connection.close();
+        // No live background terminal confirms `echo-old` after its turn.
+
+        client.emit(turnStarted("turn-old"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("echo-old"), "turn-old"));
+        await settle();
+        client.emit(turnCompleted("turn-old"));
+        await settle();
+        expect(toolCallUpdates(client.transcript).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "echo-old"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acpV2.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        expect(toolCallUpdates(client.transcript.slice(beforeRestart)).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "echo-old"
+            && (update as {status?: string}).status === "failed",
         )).toBe(false);
     });
 });

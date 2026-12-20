@@ -2709,6 +2709,13 @@ export class CodexAcpServer {
                             .catch(error => logger.error("Failed to report child observability loss", error));
                         session.subagents = this.createSubagentRouter(session.sessionId);
                     }
+                    // A prompt in flight has its own crash cleanup (and cancellation ordering);
+                    // idle/unowned sessions still hold tool cards and early aliases to close.
+                    if (!this.activePrompts.has(session.sessionId)) {
+                        this.finishOutstandingToolCalls(session).catch(error => {
+                            logger.error("Failed to close tool calls after the nuwax-harness process exited", error);
+                        });
+                    }
                     session.asyncTasks.finishAll("failed").catch(error => {
                         logger.error("Failed to finish background terminal tasks after the nuwax-harness process exited", error);
                     });

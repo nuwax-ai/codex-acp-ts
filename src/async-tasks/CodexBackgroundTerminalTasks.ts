@@ -52,6 +52,12 @@ export class CodexBackgroundTerminalTasks {
     private appServerGeneration = 0;
     private appServerQueriesEnabled = true;
     private disposed = false;
+    /**
+     * The latest list of live background processes per thread, keyed by itemId
+     * with the processId the engine reports for it. Undefined means this
+     * tracker has no queryable app-server (or has not listed yet).
+     */
+    private readonly liveTerminals = new Map<string, Map<string, string>>();
 
     constructor(
         readonly enabled: boolean,
@@ -65,9 +71,17 @@ export class CodexBackgroundTerminalTasks {
         sessionId: string,
         commandTitle?: string,
     ): Promise<void> {
-        if (!this.isActive()) return;
         const threadId = notificationThreadId(notification);
         if (threadId === null) return;
+        if (notification.method === "turn/completed") {
+            if (this.enabled && !this.disposed) {
+                await this.reconcile(threadId, sessionId);
+            } else {
+                await this.captureLiveTerminals(threadId);
+            }
+            return;
+        }
+        if (!this.isActive()) return;
 
         if (notification.method === "item/started" && notification.params.item.type === "commandExecution") {
             this.observeCommandStarted(notification.params.item, threadId, sessionId, commandTitle);
@@ -78,9 +92,9 @@ export class CodexBackgroundTerminalTasks {
             return;
         }
         // Codex sends no event when a command moves to the background or its background process exits, so the
-        // adapter lists the background terminals. It does so only while a command of the thread runs. The turn end
-        // does not wait for the list: a background task outlives the turn.
-        if (notification.method === "turn/completed" || (notification.method === "item/started" && this.hasRunningTask(threadId))) {
+        // adapter lists the background terminals. It does so only while a command of the thread runs; the turn
+        // end is handled above and awaits the list because the result decides which tool calls outlive the turn.
+        if (notification.method === "item/started" && this.hasRunningTask(threadId)) {
             this.refresh(threadId, sessionId);
         }
     }
@@ -117,6 +131,9 @@ export class CodexBackgroundTerminalTasks {
             await this.sync(threadId, sessionId);
         } catch (error) {
             if (this.isActive()) logger.error(`Failed to list background terminals for ${threadId}`, error);
+            if (this.appServerQueriesEnabled && typeof this.appServer?.backgroundTerminalPages === "function") {
+                this.liveTerminals.set(threadId, new Map());
+            }
         }
     }
 
@@ -124,6 +141,7 @@ export class CodexBackgroundTerminalTasks {
         this.appServer = appServer;
         this.appServerGeneration += 1;
         this.appServerQueriesEnabled = true;
+        this.liveTerminals.clear();
     }
 
     prepareForAppServerReplacement(): void {
@@ -131,10 +149,20 @@ export class CodexBackgroundTerminalTasks {
         this.appServerQueriesEnabled = false;
     }
 
+    /** The engine-confirmed live background processes of `threadId`, by item id and process id. */
+    confirmedLiveProcesses(threadId: string): ReadonlyMap<string, string> | undefined {
+        const live = this.liveTerminals.get(threadId);
+        if (live !== undefined) return live;
+        return typeof this.appServer?.backgroundTerminalPages === "function"
+            ? new Map<string, string>()
+            : undefined;
+    }
+
     async recover(threadId: string, sessionId: string, itemIds: ReadonlySet<string>): Promise<void> {
         if (!this.canQueryAppServer() || itemIds.size === 0) return;
         const snapshot = await this.listAll(threadId);
-        if (snapshot === null) return;
+        if (snapshot === null || !this.queryIsCurrent(snapshot.generation)) return;
+        this.recordLiveTerminals(threadId, snapshot.terminals);
         for (const terminal of snapshot.terminals) {
             if (!this.queryIsCurrent(snapshot.generation)) return;
             if (!itemIds.has(terminal.itemId)) continue;
@@ -217,6 +245,7 @@ export class CodexBackgroundTerminalTasks {
         this.tasks.clear();
         this.ended.clear();
         this.syncs.clear();
+        this.liveTerminals.clear();
     }
 
     private hasRunningTask(threadId: string): boolean {
@@ -236,6 +265,7 @@ export class CodexBackgroundTerminalTasks {
     private async syncThread(threadId: string, sessionId: string): Promise<void> {
         const snapshot = await this.listAll(threadId);
         if (snapshot === null || !this.queryIsCurrent(snapshot.generation)) return;
+        this.recordLiveTerminals(threadId, snapshot.terminals);
 
         const liveTaskIds = new Set<string>();
         const listedTaskIds = new Set(snapshot.terminals.map(terminal => wireTaskId(this.rootSessionId, threadId, terminal.itemId)));
@@ -394,14 +424,50 @@ export class CodexBackgroundTerminalTasks {
     }
 
     private async listAll(threadId: string): Promise<TerminalSnapshot | null> {
+        if (!this.canQueryAppServer()) return null;
+        return await this.queryLiveTerminals(threadId);
+    }
+
+    private async queryLiveTerminals(threadId: string): Promise<TerminalSnapshot | null> {
+        if (this.disposed || !this.appServerQueriesEnabled) return null;
         const appServer = this.appServer;
+        if (typeof appServer?.backgroundTerminalPages !== "function") return null;
         const generation = this.appServerGeneration;
         const terminals: ThreadBackgroundTerminal[] = [];
         for await (const page of appServer.backgroundTerminalPages(threadId)) {
-            if (!this.queryIsCurrent(generation)) return null;
+            if (this.disposed
+                || !this.appServerQueriesEnabled
+                || generation !== this.appServerGeneration
+                || appServer !== this.appServer) {
+                return null;
+            }
             terminals.push(...page);
         }
         return {generation, terminals};
+    }
+
+    private async captureLiveTerminals(threadId: string): Promise<void> {
+        try {
+            const snapshot = await this.queryLiveTerminals(threadId);
+            if (snapshot === null
+                || this.disposed
+                || !this.appServerQueriesEnabled
+                || snapshot.generation !== this.appServerGeneration) {
+                return;
+            }
+            this.recordLiveTerminals(threadId, snapshot.terminals);
+        } catch (error) {
+            if (!this.disposed) {
+                logger.error(`Failed to list background terminals for ${threadId}`, error);
+                if (this.appServerQueriesEnabled) this.liveTerminals.set(threadId, new Map());
+            }
+        }
+    }
+
+    private recordLiveTerminals(threadId: string, terminals: ThreadBackgroundTerminal[]): void {
+        const live = new Map<string, string>();
+        for (const terminal of terminals) live.set(terminal.itemId, terminal.processId);
+        this.liveTerminals.set(threadId, live);
     }
 
     private isActive(): boolean {
