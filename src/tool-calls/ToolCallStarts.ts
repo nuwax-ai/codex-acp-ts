@@ -122,6 +122,40 @@ export class ToolCallStarts {
         }
     }
 
+    /**
+     * Fails unresolved early cards that have no tracked item to take them over.
+     * Starts whose linked item is still tracked are skipped: the open-item
+     * cleanup sends that item's terminal through this alias and releases the
+     * start afterwards. Already-resolved starts need no second terminal.
+     */
+    finishOutstanding(
+        sessionId: string,
+        message: string,
+        hasTrackedItem: (itemId: string) => boolean,
+    ): UpdateSessionEvent[] {
+        const prefix = `${sessionId}\u0000`;
+        const updates: UpdateSessionEvent[] = [];
+        for (const [key, start] of [...this.byStart]) {
+            if (!key.startsWith(prefix) || start.terminal) continue;
+            const startId = key.slice(prefix.length);
+            if (hasTrackedItem(startId) || (start.callId !== undefined && hasTrackedItem(start.callId))) {
+                continue;
+            }
+            updates.push({
+                sessionUpdate: "tool_call_update",
+                toolCallId: startId,
+                status: "failed",
+                content: [{type: "content", content: {type: "text", text: message}}],
+            });
+            this.byStart.delete(key);
+            if (start.callId !== undefined) {
+                const callKey = this.key(sessionId, start.callId);
+                if (this.startByCallId.get(callKey) === startId) this.startByCallId.delete(callKey);
+            }
+        }
+        return updates;
+    }
+
     /** Forgets every alias of a closed session, including retained background calls. */
     releaseSession(sessionId: string): void {
         const prefix = `${sessionId}\u0000`;

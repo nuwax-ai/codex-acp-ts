@@ -41,6 +41,11 @@ export class CodexSessionToolCalls {
         return this.open.get(itemId)?.hasTerminal === true;
     }
 
+    /** Whether an item is still open (started or restored, not completed). */
+    has(itemId: string): boolean {
+        return this.open.has(itemId);
+    }
+
     /** IDs of the background processes that will outlive the current turn. */
     backgroundIds(): string[] {
         return [...this.open].filter(([, entry]) => entry.hasTerminal).map(([itemId]) => itemId);

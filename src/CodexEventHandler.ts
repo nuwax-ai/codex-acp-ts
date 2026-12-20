@@ -770,17 +770,15 @@ export class CodexEventHandler {
                 }
                 const sessionId = this.subagents.notificationSessionId(notification);
                 this.sessionState.toolCallReports.releaseOpen(sessionId);
-                // Background commands, including ones retained from an earlier
-                // failed turn, outlive whichever turn ends now. Keep their
-                // early-card aliases until their real item completion (or
-                // session close); every other alias is released here.
+                // Running background commands, including ones retained from an
+                // earlier failed turn, outlive whichever turn ends now. Keep
+                // both their open entries and early-card aliases until their
+                // real item completion, engine exit, or session close; every
+                // other alias and open item is released here.
                 const keptBackgroundCalls = new Set(this.sessionState.openToolCalls.backgroundIds());
                 this.sessionState.toolCallStarts.markBackground(sessionId, keptBackgroundCalls);
                 this.sessionState.toolCallStarts.release(sessionId, keptBackgroundCalls);
-                // An item that missed its item/completed (e.g. dropped by a provider restart
-                // mid-turn) must not linger past its own turn and get failed by a later restart.
-                if (failedTurn) this.sessionState.openToolCalls.clearExceptBackground();
-                else this.sessionState.openToolCalls.clear();
+                this.sessionState.openToolCalls.clearExceptBackground();
                 return null;
             case "thread/tokenUsage/updated":
                 return this.createUsageUpdate(notification.params);

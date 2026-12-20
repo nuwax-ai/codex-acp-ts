@@ -463,4 +463,223 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
         const delivery = (client.agent as any).clientDelivery;
         expect(delivery.toolCallStarts.startIdFor(sessionId, "call-bg")).toBeUndefined();
     });
+
+    it('v1 AIR: fails a background early card after its completed turn before the restart', async () => {
+        const client = await connectSession(1, {
+            v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+        });
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-bg"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", callId: "call-bg", outcome: "linked"},
+        });
+        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-bg"));
+        await settle();
+        client.emit(turnCompleted("turn-bg"));
+        await settle();
+
+        // A successful turn keeps the background process running with its early alias.
+        expect(toolCallUpdates(client.transcript).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "seg-bg"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acp.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        const afterRestart = toolCallUpdates(client.transcript.slice(beforeRestart));
+        expect(afterRestart).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "seg-bg",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the nuwax-harness process exited before it finished.",
+            }}],
+        }));
+        expect(afterRestart.some(update =>
+            (update as {toolCallId?: string}).toolCallId === "call-bg",
+        )).toBe(false);
+        const delivery = (client.agent as any).clientDelivery;
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-bg")).toBeUndefined();
+    });
+
+    it('v1 AIR: keeps a failed-turn background card through a later successful turn until restart', async () => {
+        const client = await connectSession(1, {
+            v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+        });
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-failed"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-failed", startId: "seg-bg", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {threadId: sessionId, turnId: "turn-failed", startId: "seg-bg", callId: "call-bg", outcome: "linked"},
+        });
+        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-failed"));
+        await settle();
+        client.emit(turnFinished("failed", "turn-failed"));
+        await settle();
+
+        // A later turn finishes normally while the background call is still running.
+        client.emit(turnStarted("turn-later"));
+        client.emit(turnCompleted("turn-later"));
+        await settle();
+        expect(toolCallUpdates(client.transcript).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "seg-bg"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acp.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        const afterRestart = toolCallUpdates(client.transcript.slice(beforeRestart));
+        expect(afterRestart).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "seg-bg",
+            status: "failed",
+        }));
+        expect(afterRestart.some(update =>
+            (update as {toolCallId?: string}).toolCallId === "call-bg",
+        )).toBe(false);
+        const delivery = (client.agent as any).clientDelivery;
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-bg")).toBeUndefined();
+    });
+
+    it('v1 AIR: fails early cards waiting for item/started and does not duplicate a taken-over card', async () => {
+        const client = await connectSession(1, {
+            v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+        });
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-early"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-early", startId: "seg-orphan", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-early", startId: "seg-linked", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {
+                threadId: sessionId, turnId: "turn-early", startId: "seg-linked",
+                callId: "call-linked", outcome: "linked",
+            },
+        });
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-early", startId: "seg-taken", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {
+                threadId: sessionId, turnId: "turn-early", startId: "seg-taken",
+                callId: "call-taken", outcome: "linked",
+            },
+        });
+        client.emit(itemStarted(commandExecutionItem("call-taken"), "turn-early"));
+        await settle();
+        const beforeUpdates = client.transcript.flatMap(entry =>
+            "sessionUpdate" in entry ? [entry.sessionUpdate] : []);
+        for (const startId of ["seg-orphan", "seg-linked", "seg-taken"]) {
+            expect(beforeUpdates).toContainEqual(expect.objectContaining({
+                sessionUpdate: "tool_call",
+                toolCallId: startId,
+                status: "in_progress",
+            }));
+        }
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acp.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        const afterRestart = toolCallUpdates(client.transcript.slice(beforeRestart));
+        const failed = afterRestart.filter(update =>
+            (update as {status?: string}).status === "failed");
+        expect(failed.map(update => (update as {toolCallId: string}).toolCallId)).toEqual([
+            "seg-orphan",
+            "seg-linked",
+            "seg-taken",
+        ]);
+        for (const update of failed) {
+            expect(update).toEqual(expect.objectContaining({
+                sessionUpdate: "tool_call_update",
+                content: [{type: "content", content: {
+                    type: "text",
+                    text: "Tool call failed: the nuwax-harness process exited before it finished.",
+                }}],
+            }));
+        }
+        expect(afterRestart.some(update =>
+            (update as {toolCallId?: string}).toolCallId?.startsWith("call-"),
+        )).toBe(false);
+        const delivery = (client.agent as any).clientDelivery;
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-linked")).toBeUndefined();
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-taken")).toBeUndefined();
+    });
+
+    it('v2: fails a background command from a completed turn after the provider restarts', async () => {
+        const client = await connectSession(2);
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-bg"));
+        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-bg"));
+        await settle();
+        expect(toolCallUpdates(client.transcript)).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-bg",
+            status: "in_progress",
+        }));
+
+        client.emit(turnCompleted("turn-bg"));
+        await settle();
+        // The completed turn leaves the background process running.
+        expect(toolCallUpdates(client.transcript).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "call-bg"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acpV2.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        const afterRestart = client.transcript.slice(beforeRestart);
+        expect(toolCallUpdates(afterRestart)).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call-bg",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the nuwax-harness process exited before it finished.",
+            }}],
+        }));
+        expect(afterRestart).toContainEqual({
+            sessionUpdate: {
+                sessionUpdate: "terminal_update",
+                terminalId: "call-bg",
+                exitStatus: {exitCode: null, signal: null},
+            },
+        });
+    });
 });

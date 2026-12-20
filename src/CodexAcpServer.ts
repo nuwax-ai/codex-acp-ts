@@ -1885,21 +1885,29 @@ export class CodexAcpServer {
     }
 
     /**
-     * Fails every tool call this session's tracker still has open (a provider restart's
-     * dead app-server process never sent `item/completed` for it). Covers foreground calls
-     * of a cut-off turn and background commands retained from a failed turn that already
-     * ended. No-op if nothing is open, e.g. every item already completed before the restart.
-     * Runs on v1 and v2 alike -- `ACPSessionConnection.update()` renders each accordingly.
+     * Fails every early card with no tracked item and every tool call this session's
+     * tracker still has open (a provider restart's dead app-server process never sent
+     * `item/completed` for it). Covers early cards still waiting for `item/started`,
+     * foreground calls of a cut-off turn, and background commands retained across a
+     * completed or failed turn. A tracked item is failed once through its early-card
+     * alias. No-op if nothing is open. Runs on v1 and v2 alike.
      */
-    private async finishOutstandingToolCalls(session: SessionState): Promise<void> {
-        const updates = session.openToolCalls.finishOutstanding(
-            "Tool call failed: the nuwax-harness process exited before it finished.",
+    private async finishOutstandingToolCalls(session: SessionState, turnId?: string): Promise<void> {
+        const message = "Tool call failed: the nuwax-harness process exited before it finished.";
+        const earlyUpdates = session.toolCallStarts.finishOutstanding(
+            session.sessionId,
+            message,
+            itemId => session.openToolCalls.has(itemId),
         );
-        if (updates.length === 0) {
+        const itemUpdates = session.openToolCalls.finishOutstanding(message, turnId);
+        if (earlyUpdates.length === 0 && itemUpdates.length === 0) {
             return;
         }
         const connection = new ACPSessionConnection(this.connection, session.sessionId);
-        for (const update of updates) {
+        for (const update of earlyUpdates) {
+            await connection.update(update);
+        }
+        for (const update of itemUpdates) {
             await connection.update(update);
             if (update.sessionUpdate === "tool_call_update") {
                 // The old engine is gone; a later item/completed cannot arrive.
@@ -2506,17 +2514,17 @@ export class CodexAcpServer {
                 // mistaken for the cut-off one and cancelled instead.
                 await previousClient.waitForSessionNotifications(session.sessionId);
                 if (session.subagents instanceof StandardSubagentEventRouter) session.subagents = this.createSubagentRouter(session.sessionId);
-                const interruptedTurn = session.codexReportedRunningTurnId !== null;
-                if (interruptedTurn) {
+                const interruptedTurnId = session.codexReportedRunningTurnId;
+                if (interruptedTurnId !== null) {
                     session.codexReportedRunningTurnId = null;
                 }
                 // The dead process's EOF drops `item/completed` for anything still open:
-                // foreground work on an interrupted turn, or a background call retained
-                // from a failed turn that already ended (no foreground turn remains then).
-                // Fail those tool calls -- and end their terminals -- before the turn's own
-                // idle/cancelled close-out below.
-                await this.finishOutstandingToolCalls(session);
-                if (interruptedTurn) {
+                // early cards still waiting for item/started, foreground work on the
+                // interrupted turn, or background calls retained across completed/failed
+                // turns (no foreground turn remains for those). Fail those tool calls --
+                // and end their terminals -- before the turn's own idle/cancelled closeout.
+                await this.finishOutstandingToolCalls(session, interruptedTurnId ?? undefined);
+                if (interruptedTurnId !== null) {
                     await this.reportCodexTurnState(session.sessionId, {state: "idle", stopReason: "cancelled"});
                 }
 
