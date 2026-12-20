@@ -10,8 +10,8 @@ function toolCallUpdate(update: UpdateSessionEvent) {
 describe("CodexSessionToolCalls background processes outliving their turn", () => {
     it("keeps a background command in progress when its turn ends abnormally and completes it later", () => {
         const calls = new CodexSessionToolCalls();
-        calls.start("foreground-bash", /*hasTerminal*/ false, "turn-1");
-        calls.start("background-find", /*hasTerminal*/ true, "turn-1");
+        calls.start("foreground-bash", {hasTerminal: false, background: false, turnId: "turn-1"});
+        calls.start("background-find", {hasTerminal: true, background: true, turnId: "turn-1"});
 
         const updates = calls
             .finishOutstandingExceptBackground("Tool call failed: the turn ended before it finished.")
@@ -37,8 +37,8 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
 
     it("still fails every open call, including background ones, when the engine process exits", () => {
         const calls = new CodexSessionToolCalls();
-        calls.start("foreground-bash", false, "turn-1");
-        calls.start("background-find", true, "turn-1");
+        calls.start("foreground-bash", {hasTerminal: false, background: false, turnId: "turn-1"});
+        calls.start("background-find", {hasTerminal: true, background: true, turnId: "turn-1"});
 
         const updates = calls
             .finishOutstanding("Tool call failed: the nuwax-harness process exited before it finished.")
@@ -51,5 +51,26 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
             _meta: {terminal_exit: {exit_code: null, signal: null, terminal_id: "background-find"}},
         });
         expect(calls.isBackground("background-find")).toBe(false);
+    });
+
+    it("fails a terminal-owning command without processId as foreground on a failed turn", () => {
+        const calls = new CodexSessionToolCalls();
+        calls.start("foreground-bash", {hasTerminal: true, background: false, turnId: "turn-1"});
+
+        const updates = calls
+            .finishOutstandingExceptBackground("Tool call failed: the turn ended before it finished.")
+            .map(toolCallUpdate);
+
+        expect(updates).toEqual([{
+            sessionUpdate: "tool_call_update",
+            toolCallId: "foreground-bash",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the turn ended before it finished.",
+            }}],
+            _meta: {terminal_exit: {exit_code: null, signal: null, terminal_id: "foreground-bash"}},
+        }]);
+        expect(calls.isBackground("foreground-bash")).toBe(false);
     });
 });

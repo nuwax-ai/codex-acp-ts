@@ -727,7 +727,7 @@ export class CodexEventHandler {
                 // Any turn that does not end normally must close the foreground tool calls it left running: the
                 // client shows them as in progress, and an ACP v1 client has no compaction tracker to fall back on.
                 // Without this an interrupted `bash`/MCP call spins until the session is reloaded. Background
-                // processes (a command execution owning a terminal) outlive the turn: the engine reports their
+                // processes (a command execution with a processId) outlive the turn: the engine reports their
                 // real completion later, so they keep `in_progress` instead of a fabricated failure
                 // (2026-12-17: a `find` moved to the background was marked failed on the output-limit
                 // failure and then flipped to completed when the process exited two minutes later).
@@ -1340,7 +1340,8 @@ export class CodexEventHandler {
     private trackOpenToolCall(item: ThreadItem, threadId: string, turnId: string): void {
         if (!PLAIN_TOOL_CALL_ITEM_TYPES.has(item.type)) return;
         const hasTerminal = item.type === "commandExecution" && commandUsesTerminal(item);
-        this.openToolCalls(threadId).start(item.id, hasTerminal, turnId);
+        const background = item.type === "commandExecution" && item.processId !== null;
+        this.openToolCalls(threadId).start(item.id, {hasTerminal, background, turnId});
     }
 
     private async updatePlan(event: TurnPlanUpdatedNotification): Promise<UpdateSessionEvent> {

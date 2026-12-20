@@ -1858,7 +1858,7 @@ export class CodexAcpServer {
         }
         const failure = eventHandler.getTurnFailure(event.params.turn);
         if (this.protocolVersion === 2 && failure !== null && !this.v2PromptsInFlight.has(sessionState.sessionId)) {
-            await this.finishOutstandingToolCalls(sessionState);
+            await this.finishFailedTurnToolCalls(sessionState);
         }
         await this.reportCodexTurnState(sessionState.sessionId, toV2IdleState({
             stopReason: stopReasonForUnownedTurn(event.params.turn.status),
@@ -1888,29 +1888,44 @@ export class CodexAcpServer {
      * Fails every early card with no tracked item and every tool call this session's
      * tracker still has open (a provider restart's dead app-server process never sent
      * `item/completed` for it). Covers early cards still waiting for `item/started`,
-     * foreground calls of a cut-off turn, and background commands retained across a
+     * foreground calls of a cut-off turn, and background processes retained across a
      * completed or failed turn. A tracked item is failed once through its early-card
-     * alias. No-op if nothing is open. Runs on v1 and v2 alike.
+     * alias. The old engine is gone, so no `item/completed` can still arrive.
      */
-    private async finishOutstandingToolCalls(session: SessionState, turnId?: string): Promise<void> {
+    private async finishOutstandingToolCalls(session: SessionState): Promise<void> {
         const message = "Tool call failed: the nuwax-harness process exited before it finished.";
         const earlyUpdates = session.toolCallStarts.finishOutstanding(
             session.sessionId,
             message,
             itemId => session.openToolCalls.has(itemId),
         );
-        const itemUpdates = session.openToolCalls.finishOutstanding(message, turnId);
-        if (earlyUpdates.length === 0 && itemUpdates.length === 0) {
-            return;
-        }
+        const itemUpdates = session.openToolCalls.finishOutstanding(message);
+        await this.publishToolCallUpdates(session, [...earlyUpdates, ...itemUpdates]);
+    }
+
+    /**
+     * Ends only the foreground calls a failed turn left open. Background
+     * processes still running are kept in_progress: the engine remains alive
+     * and will report their real completion later. Unlike an engine exit, this
+     * must not use the process-exited failure text.
+     */
+    private async finishFailedTurnToolCalls(session: SessionState): Promise<void> {
+        const message = "Tool call failed: the turn ended before it finished.";
+        const earlyUpdates = session.toolCallStarts.finishOutstanding(
+            session.sessionId,
+            message,
+            itemId => session.openToolCalls.has(itemId),
+        );
+        const itemUpdates = session.openToolCalls.finishOutstandingExceptBackground(message);
+        await this.publishToolCallUpdates(session, [...earlyUpdates, ...itemUpdates]);
+    }
+
+    private async publishToolCallUpdates(session: SessionState, updates: UpdateSessionEvent[]): Promise<void> {
+        if (updates.length === 0) return;
         const connection = new ACPSessionConnection(this.connection, session.sessionId);
-        for (const update of earlyUpdates) {
-            await connection.update(update);
-        }
-        for (const update of itemUpdates) {
+        for (const update of updates) {
             await connection.update(update);
             if (update.sessionUpdate === "tool_call_update") {
-                // The old engine is gone; a later item/completed cannot arrive.
                 // Release the early-card alias only after its terminal update
                 // was routed to the original start id.
                 session.toolCallStarts.releaseCall(session.sessionId, update.toolCallId);
@@ -2514,17 +2529,19 @@ export class CodexAcpServer {
                 // mistaken for the cut-off one and cancelled instead.
                 await previousClient.waitForSessionNotifications(session.sessionId);
                 if (session.subagents instanceof StandardSubagentEventRouter) session.subagents = this.createSubagentRouter(session.sessionId);
-                const interruptedTurnId = session.codexReportedRunningTurnId;
-                if (interruptedTurnId !== null) {
+                const interruptedTurn = session.codexReportedRunningTurnId !== null;
+                if (interruptedTurn) {
                     session.codexReportedRunningTurnId = null;
                 }
                 // The dead process's EOF drops `item/completed` for anything still open:
                 // early cards still waiting for item/started, foreground work on the
-                // interrupted turn, or background calls retained across completed/failed
-                // turns (no foreground turn remains for those). Fail those tool calls --
-                // and end their terminals -- before the turn's own idle/cancelled closeout.
-                await this.finishOutstandingToolCalls(session, interruptedTurnId ?? undefined);
-                if (interruptedTurnId !== null) {
+                // interrupted turn, or background processes retained across completed/failed
+                // turns. Fail those tool calls -- and end their terminals -- before the
+                // turn's own idle/cancelled closeout. Every completed-turn background
+                // process is still held by the old engine and must be closed, even while
+                // a newer foreground turn is running.
+                await this.finishOutstandingToolCalls(session);
+                if (interruptedTurn) {
                     await this.reportCodexTurnState(session.sessionId, {state: "idle", stopReason: "cancelled"});
                 }
 
@@ -5145,7 +5162,7 @@ export class CodexAcpServer {
             if (this.getSessionGeneration(sessionId) !== generation) return;
             if (failure !== null && response.stopReason !== "cancelled") {
                 try {
-                    await this.finishOutstandingToolCalls(sessionState);
+                    await this.finishFailedTurnToolCalls(sessionState);
                 } catch (error) {
                     logger.error(`Failed to close tools for failed work in session ${sessionId}`, error);
                 }

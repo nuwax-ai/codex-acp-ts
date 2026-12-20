@@ -16,10 +16,19 @@ export const PLAIN_TOOL_CALL_ITEM_TYPES = new Set<ThreadItem["type"]>([
  * found and failed out.
  */
 export class CodexSessionToolCalls {
-    private readonly open = new Map<string, {hasTerminal: boolean; turnId?: string}>();
+    private readonly open = new Map<string, {
+        hasTerminal: boolean;
+        /** A command execution with a real process id outlives its turn. */
+        background: boolean;
+        turnId?: string;
+    }>();
 
-    start(itemId: string, hasTerminal: boolean, turnId?: string): void {
-        this.open.set(itemId, {hasTerminal, ...(turnId !== undefined ? {turnId} : {})});
+    start(
+        itemId: string,
+        options: {hasTerminal: boolean; background: boolean; turnId?: string},
+    ): void {
+        const {hasTerminal, background, turnId} = options;
+        this.open.set(itemId, {hasTerminal, background, ...(turnId !== undefined ? {turnId} : {})});
     }
 
     complete(itemId: string): void {
@@ -29,16 +38,23 @@ export class CodexSessionToolCalls {
     restore(item: ThreadItem, completed: boolean, turnId?: string): void {
         if (!PLAIN_TOOL_CALL_ITEM_TYPES.has(item.type)) return;
         if (completed) this.complete(item.id);
-        else if (!this.open.has(item.id)) this.start(item.id, item.type === "commandExecution" && commandUsesTerminal(item), turnId);
+        else if (!this.open.has(item.id)) {
+            this.start(item.id, {
+                hasTerminal: item.type === "commandExecution" && commandUsesTerminal(item),
+                background: item.type === "commandExecution" && item.processId !== null,
+                ...(turnId !== undefined ? {turnId} : {}),
+            });
+        }
     }
 
     /**
-     * Whether the tracked item is a background process (a command execution that owns a
-     * terminal). It outlives its turn: the engine reports its real `item/completed` later,
-     * when the process exits, so a turn ending must not fabricate a `failed` terminal for it.
+     * Whether the tracked item is a background process: a command execution with a
+     * real `processId`. It outlives its turn: the engine reports its real
+     * `item/completed` later, when the process exits, so a turn ending must not
+     * fabricate a `failed` terminal for it.
      */
     isBackground(itemId: string): boolean {
-        return this.open.get(itemId)?.hasTerminal === true;
+        return this.open.get(itemId)?.background === true;
     }
 
     /** Whether an item is still open (started or restored, not completed). */
@@ -48,7 +64,7 @@ export class CodexSessionToolCalls {
 
     /** IDs of the background processes that will outlive the current turn. */
     backgroundIds(): string[] {
-        return [...this.open].filter(([, entry]) => entry.hasTerminal).map(([itemId]) => itemId);
+        return [...this.open].filter(([, entry]) => entry.background).map(([itemId]) => itemId);
     }
 
     /**
@@ -57,13 +73,18 @@ export class CodexSessionToolCalls {
      */
     finishOutstandingExceptBackground(message: string): UpdateSessionEvent[] {
         const updates: UpdateSessionEvent[] = [];
-        for (const [itemId, {hasTerminal}] of this.open) {
-            if (hasTerminal) continue;
+        for (const [itemId, {hasTerminal, background}] of this.open) {
+            if (background) continue;
             updates.push({
                 sessionUpdate: "tool_call_update",
                 toolCallId: itemId,
                 status: "failed",
                 content: [{type: "content", content: {type: "text", text: message}}],
+                ...(hasTerminal ? {
+                    _meta: {
+                        terminal_exit: {exit_code: null, signal: null, terminal_id: itemId},
+                    },
+                } : {}),
             });
             this.open.delete(itemId);
         }

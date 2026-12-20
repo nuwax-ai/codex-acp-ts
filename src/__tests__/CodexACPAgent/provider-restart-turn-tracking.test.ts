@@ -30,6 +30,17 @@ function toolCallUpdates(transcript: TranscriptEntry[]) {
         .filter(update => update.sessionUpdate === "tool_call_update");
 }
 
+function backgroundCommandExecutionItem(
+    id: string,
+    status: "inProgress" | "completed" | "failed" = "inProgress",
+) {
+    return {
+        ...commandExecutionItem(id, status),
+        processId: "42",
+        source: "unifiedExecStartup" as const,
+    };
+}
+
 function agentMessageChunks(transcript: PromptSession['transcript']) {
     return transcript.flatMap(entry => "sessionUpdate" in entry ? [entry.sessionUpdate] : [])
         .filter(update => update.sessionUpdate === "agent_message_chunk");
@@ -423,7 +434,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             method: "turn/toolCall/resolved",
             params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", callId: "call-bg", outcome: "linked"},
         });
-        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-bg"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("call-bg"), "turn-bg"));
         await settle();
         const updatesBeforeRestart = client.transcript.flatMap(entry =>
             "sessionUpdate" in entry ? [entry.sessionUpdate] : []);
@@ -479,7 +490,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             method: "turn/toolCall/resolved",
             params: {threadId: sessionId, turnId: "turn-bg", startId: "seg-bg", callId: "call-bg", outcome: "linked"},
         });
-        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-bg"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("call-bg"), "turn-bg"));
         await settle();
         client.emit(turnCompleted("turn-bg"));
         await settle();
@@ -528,7 +539,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
             method: "turn/toolCall/resolved",
             params: {threadId: sessionId, turnId: "turn-failed", startId: "seg-bg", callId: "call-bg", outcome: "linked"},
         });
-        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-failed"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("call-bg"), "turn-failed"));
         await settle();
         client.emit(turnFinished("failed", "turn-failed"));
         await settle();
@@ -642,7 +653,7 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
         closeClient = () => client.connection.close();
 
         client.emit(turnStarted("turn-bg"));
-        client.emit(itemStarted(commandExecutionItem("call-bg"), "turn-bg"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("call-bg"), "turn-bg"));
         await settle();
         expect(toolCallUpdates(client.transcript)).toContainEqual(expect.objectContaining({
             sessionUpdate: "tool_call_update",
@@ -681,5 +692,177 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
                 exitStatus: {exitCode: null, signal: null},
             },
         });
+    });
+
+    it('v1 AIR: fails an earlier-turn background process during restart while a newer foreground turn runs', async () => {
+        const client = await connectSession(1, {
+            v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+        });
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-old"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {threadId: sessionId, turnId: "turn-old", startId: "seg-old", tool: "exec_command", callId: null},
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {
+                threadId: sessionId, turnId: "turn-old", startId: "seg-old",
+                callId: "call-old", outcome: "linked",
+            },
+        });
+        client.emit(itemStarted(backgroundCommandExecutionItem("call-old"), "turn-old"));
+        await settle();
+        client.emit(turnCompleted("turn-old"));
+        await settle();
+
+        client.emit(turnStarted("turn-new"));
+        client.emit(itemStarted(commandExecutionItem("work-new"), "turn-new"));
+        await settle();
+
+        const beforeRestart = client.transcript.length;
+        const replacement = createReplacementCodexAcpClient();
+        vi.spyOn(client.agent as any, "restartCodexClient").mockResolvedValue(replacement.codexAcpClient);
+        await client.request(acp.methods.agent.providers.set, setProviderParams());
+        await settle();
+
+        const afterRestart = toolCallUpdates(client.transcript.slice(beforeRestart));
+        const failedIds = afterRestart
+            .filter(update => (update as {status?: string}).status === "failed")
+            .map(update => (update as {toolCallId: string}).toolCallId)
+            .sort();
+        expect(failedIds).toEqual(["seg-old", "work-new"]);
+        expect(afterRestart.some(update =>
+            (update as {toolCallId?: string}).toolCallId === "call-old",
+        )).toBe(false);
+        expect(afterRestart).toContainEqual(expect.objectContaining({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "seg-old",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the nuwax-harness process exited before it finished.",
+            }}],
+        }));
+        const delivery = (client.agent as any).clientDelivery;
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-old")).toBeUndefined();
+    });
+
+    it('v2: an unowned failed turn closes its foreground command but keeps an older background process', async () => {
+        const client = await connectSession(2);
+        closeClient = () => client.connection.close();
+
+        client.emit(turnStarted("turn-old"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("bg-old"), "turn-old"));
+        await settle();
+        client.emit(turnCompleted("turn-old"));
+        await settle();
+        client.emit(turnStarted("turn-fail"));
+        client.emit(itemStarted(commandExecutionItem("fg-fail"), "turn-fail"));
+        await settle();
+
+        client.emit({
+            method: "error",
+            params: {
+                threadId: sessionId, turnId: "turn-fail", willRetry: false,
+                error: {
+                    message: "Output token limit reached.", codexErrorInfo: "outputLimitExceeded",
+                    additionalDetails: null, misalignment: null,
+                },
+            },
+        });
+        client.emit(turnFinished("failed", "turn-fail"));
+        await settle();
+
+        const updates = toolCallUpdates(client.transcript);
+        expect(updates).toContainEqual(expect.objectContaining({
+            toolCallId: "fg-fail",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the turn ended before it finished.",
+            }}],
+        }));
+        expect(updates.some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "bg-old"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+        expect(JSON.stringify(client.transcript))
+            .not.toContain("nuwax-harness process exited before it finished");
+        expect(stateUpdates(client.transcript).at(-1)).toEqual({state: "idle", stopReason: "error"});
+
+        client.emit(itemCompleted(backgroundCommandExecutionItem("bg-old", "completed"), "turn-old"));
+        await settle();
+        const backgroundUpdates = toolCallUpdates(client.transcript).filter(update =>
+            (update as {toolCallId?: string}).toolCallId === "bg-old");
+        expect(backgroundUpdates.at(-1)).toMatchObject({status: "completed"});
+        expect(backgroundUpdates.some(update =>
+            (update as {status?: string}).status === "failed",
+        )).toBe(false);
+    });
+
+    it('v2: a prompt-owned failed turn closes its foreground command but keeps an older background process', async () => {
+        const client = await connectSession(2);
+        closeClient = () => client.connection.close();
+
+        const first = client.sendPrompt([{type: "text", text: "Start a background process"}]);
+        await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(1));
+        const firstUser = client.turnStartParams[0]!["clientUserMessageId"] as string;
+        client.emit(turnStarted("turn-1"));
+        client.emit(itemCompleted(userMessageItem(firstUser), "turn-1"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("bg-old"), "turn-1"));
+        await first;
+        client.emit(turnCompleted("turn-1"));
+        await client.promptRunFinished(0);
+        await settle();
+
+        const second = client.sendPrompt([{type: "text", text: "Fail on the output limit"}]);
+        await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(2));
+        const secondUser = client.turnStartParams[1]!["clientUserMessageId"] as string;
+        client.emit(turnStarted("turn-2"));
+        client.emit(itemCompleted(userMessageItem(secondUser), "turn-2"));
+        client.emit(itemStarted(commandExecutionItem("fg-fail"), "turn-2"));
+        await second;
+
+        client.emit({
+            method: "error",
+            params: {
+                threadId: sessionId, turnId: "turn-2", willRetry: false,
+                error: {
+                    message: "Output token limit reached.", codexErrorInfo: "outputLimitExceeded",
+                    additionalDetails: null, misalignment: null,
+                },
+            },
+        });
+        client.emit(turnFinished("failed", "turn-2"));
+        await client.promptRunFinished(1);
+        await settle();
+
+        const updates = toolCallUpdates(client.transcript);
+        expect(updates).toContainEqual(expect.objectContaining({
+            toolCallId: "fg-fail",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the turn ended before it finished.",
+            }}],
+        }));
+        expect(updates.some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "bg-old"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+        expect(JSON.stringify(client.transcript))
+            .not.toContain("nuwax-harness process exited before it finished");
+        expect(stateUpdates(client.transcript).at(-1)).toEqual({state: "idle", stopReason: "error"});
+
+        client.emit(itemCompleted(backgroundCommandExecutionItem("bg-old", "completed"), "turn-1"));
+        await settle();
+        const backgroundUpdates = toolCallUpdates(client.transcript).filter(update =>
+            (update as {toolCallId?: string}).toolCallId === "bg-old");
+        expect(backgroundUpdates.at(-1)).toMatchObject({status: "completed"});
+        expect(backgroundUpdates.some(update =>
+            (update as {status?: string}).status === "failed",
+        )).toBe(false);
     });
 });
