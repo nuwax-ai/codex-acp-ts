@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 import type {UpdateSessionEvent} from "../ACPSessionConnection";
-import {CodexSessionToolCalls} from "../CodexSessionToolCalls";
+import type {ThreadItem} from "../app-server/v2";
+import {CodexSessionToolCalls, isBackgroundCommandExecution} from "../CodexSessionToolCalls";
 
 function toolCallUpdate(update: UpdateSessionEvent) {
     if (update.sessionUpdate !== "tool_call_update") throw new Error(`expected tool_call_update, got ${update.sessionUpdate}`);
@@ -72,5 +73,18 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
             _meta: {terminal_exit: {exit_code: null, signal: null, terminal_id: "foreground-bash"}},
         }]);
         expect(calls.isBackground("foreground-bash")).toBe(false);
+    });
+
+    it("recognizes only command executions with a non-empty processId as background", () => {
+        const command = (processId: unknown) => ({
+            type: "commandExecution",
+            processId,
+        }) as unknown as ThreadItem;
+
+        expect(isBackgroundCommandExecution(command("42"))).toBe(true);
+        expect(isBackgroundCommandExecution(command(""))).toBe(false);
+        expect(isBackgroundCommandExecution(command(null))).toBe(false);
+        expect(isBackgroundCommandExecution(command(undefined))).toBe(false);
+        expect(isBackgroundCommandExecution({type: "fileChange"} as unknown as ThreadItem)).toBe(false);
     });
 });

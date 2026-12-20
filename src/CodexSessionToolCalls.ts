@@ -7,6 +7,11 @@ export const PLAIN_TOOL_CALL_ITEM_TYPES = new Set<ThreadItem["type"]>([
     "fileChange", "commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch", "imageView", "imageGeneration",
 ]);
 
+/** A command execution with a real process id is a background process that outlives its turn. */
+export function isBackgroundCommandExecution(item: ThreadItem): boolean {
+    return item.type === "commandExecution" && typeof item.processId === "string" && item.processId.length > 0;
+}
+
 /**
  * Tracks tool-call items that reported `item/started` but not yet `item/completed`, for the item
  * types with no outstanding-item tracker of their own (`contextCompaction` has
@@ -41,7 +46,7 @@ export class CodexSessionToolCalls {
         else if (!this.open.has(item.id)) {
             this.start(item.id, {
                 hasTerminal: item.type === "commandExecution" && commandUsesTerminal(item),
-                background: item.type === "commandExecution" && item.processId !== null,
+                background: isBackgroundCommandExecution(item),
                 ...(turnId !== undefined ? {turnId} : {}),
             });
         }

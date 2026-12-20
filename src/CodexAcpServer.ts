@@ -1900,7 +1900,8 @@ export class CodexAcpServer {
             itemId => session.openToolCalls.has(itemId),
         );
         const itemUpdates = session.openToolCalls.finishOutstanding(message);
-        await this.publishToolCallUpdates(session, [...earlyUpdates, ...itemUpdates]);
+        await this.publishToolCallUpdates(session, earlyUpdates, false);
+        await this.publishToolCallUpdates(session, itemUpdates);
     }
 
     /**
@@ -1917,15 +1918,20 @@ export class CodexAcpServer {
             itemId => session.openToolCalls.has(itemId),
         );
         const itemUpdates = session.openToolCalls.finishOutstandingExceptBackground(message);
-        await this.publishToolCallUpdates(session, [...earlyUpdates, ...itemUpdates]);
+        await this.publishToolCallUpdates(session, earlyUpdates, false);
+        await this.publishToolCallUpdates(session, itemUpdates);
     }
 
-    private async publishToolCallUpdates(session: SessionState, updates: UpdateSessionEvent[]): Promise<void> {
+    private async publishToolCallUpdates(
+        session: SessionState,
+        updates: UpdateSessionEvent[],
+        releaseAliases = true,
+    ): Promise<void> {
         if (updates.length === 0) return;
         const connection = new ACPSessionConnection(this.connection, session.sessionId);
         for (const update of updates) {
             await connection.update(update);
-            if (update.sessionUpdate === "tool_call_update") {
+            if (releaseAliases && update.sessionUpdate === "tool_call_update") {
                 // Release the early-card alias only after its terminal update
                 // was routed to the original start id.
                 session.toolCallStarts.releaseCall(session.sessionId, update.toolCallId);

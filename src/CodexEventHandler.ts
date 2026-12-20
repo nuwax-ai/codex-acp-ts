@@ -45,7 +45,7 @@ import {DynamicToolReporter} from "./tool-calls/reporters/DynamicToolReporter";
 import {FileChangeReporter} from "./tool-calls/reporters/FileChangeReporter";
 import {FileCitationStream, renderFileCitations} from "./CodexFileCitations";
 import {CodexItemStreamState} from "./CodexItemStreamState";
-import {PLAIN_TOOL_CALL_ITEM_TYPES} from "./CodexSessionToolCalls";
+import {isBackgroundCommandExecution, PLAIN_TOOL_CALL_ITEM_TYPES} from "./CodexSessionToolCalls";
 import {ImageGenerationReporter} from "./tool-calls/reporters/ImageGenerationReporter";
 import {ImageViewReporter} from "./tool-calls/reporters/ImageViewReporter";
 import {McpToolReporter} from "./tool-calls/reporters/McpToolReporter";
@@ -1340,7 +1340,7 @@ export class CodexEventHandler {
     private trackOpenToolCall(item: ThreadItem, threadId: string, turnId: string): void {
         if (!PLAIN_TOOL_CALL_ITEM_TYPES.has(item.type)) return;
         const hasTerminal = item.type === "commandExecution" && commandUsesTerminal(item);
-        const background = item.type === "commandExecution" && item.processId !== null;
+        const background = isBackgroundCommandExecution(item);
         this.openToolCalls(threadId).start(item.id, {hasTerminal, background, turnId});
     }
 
