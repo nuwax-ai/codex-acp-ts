@@ -343,4 +343,50 @@ describe("CodexAppServerClient background terminal pagination", () => {
             serverToClient.destroy();
         }
     });
+
+    it("applies the unanswered-RPC limit to direct single-page list callers too", async () => {
+        const clientToServer = new PassThrough();
+        const serverToClient = new PassThrough();
+        const clientRpc = rpc.createMessageConnection(
+            new rpc.StreamMessageReader(serverToClient),
+            new rpc.StreamMessageWriter(clientToServer),
+        );
+        const serverRpc = rpc.createMessageConnection(
+            new rpc.StreamMessageReader(clientToServer),
+            new rpc.StreamMessageWriter(serverToClient),
+        );
+        const requests: Array<{threadId: string, cursor?: string | null}> = [];
+        const answers: Array<(response: unknown) => void> = [];
+        serverRpc.onRequest("thread/backgroundTerminals/list", (params: {threadId: string}) => {
+            requests.push(params);
+            return new Promise(resolve => answers.push(resolve));
+        });
+        clientRpc.listen();
+        serverRpc.listen();
+
+        try {
+            const client = new CodexAppServerClient(clientRpc);
+            const pending = ["thread-a", "thread-b", "thread-c", "thread-d"].map(threadId => {
+                const page = client.backgroundTerminalPages(threadId).next();
+                page.catch(() => {});
+                return page;
+            });
+            await vi.waitFor(() => expect(requests).toHaveLength(4));
+            expect(client.backgroundTerminalListRequestsInFlight()).toBe(4);
+
+            await expect(client.threadBackgroundTerminalsList({threadId: "thread-direct", limit: 1}))
+                .rejects.toBeInstanceOf(BackgroundTerminalListDeferredError);
+            expect(requests).toHaveLength(4);
+            expect(client.backgroundTerminalListRequestsInFlight()).toBe(4);
+
+            for (const resolve of answers) resolve({data: [], nextCursor: null});
+            await Promise.all(pending);
+            expect(client.backgroundTerminalListRequestsInFlight()).toBe(0);
+        } finally {
+            clientRpc.dispose();
+            serverRpc.dispose();
+            clientToServer.destroy();
+            serverToClient.destroy();
+        }
+    });
 });

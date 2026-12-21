@@ -998,15 +998,12 @@ export class CodexAppServerClient {
                     signal.addEventListener("abort", onAbort, {once: true});
                     if (signal.aborted) cancellation.cancel();
                 }
-                const releaseRequest = beginBackgroundTerminalList(this, threadId);
                 let request: Promise<ThreadBackgroundTerminalsListResponse>;
                 try {
                     request = cancellation
                         ? this.threadBackgroundTerminalsList({threadId, cursor}, cancellation.token)
                         : this.threadBackgroundTerminalsList({threadId, cursor});
-                    void request.then(releaseRequest, releaseRequest);
                 } catch (error) {
-                    releaseRequest();
                     if (onAbort) signal?.removeEventListener("abort", onAbort);
                     cancellation?.dispose();
                     throw error;
@@ -1563,6 +1560,27 @@ export class CodexAppServerClient {
     }
 
     private async sendRequest<R>(request: CodexRequest, cancellationToken?: CancellationToken): Promise<R> {
+        const backgroundTerminalThreadId = request.method === "thread/backgroundTerminals/list"
+            ? (request.params as {threadId?: unknown} | undefined)?.threadId
+            : undefined;
+        if (typeof backgroundTerminalThreadId === "string") {
+            if (!canReserveBackgroundTerminalListPage(this, backgroundTerminalThreadId)) {
+                throw new BackgroundTerminalListDeferredError(
+                    backgroundTerminalThreadId,
+                    `Background terminal list for thread ${backgroundTerminalThreadId} is deferred while earlier list requests are awaiting responses`,
+                );
+            }
+            const release = beginBackgroundTerminalList(this, backgroundTerminalThreadId);
+            try {
+                return await this.sendRequestCore<R>(request, cancellationToken);
+            } finally {
+                release();
+            }
+        }
+        return await this.sendRequestCore<R>(request, cancellationToken);
+    }
+
+    private async sendRequestCore<R>(request: CodexRequest, cancellationToken?: CancellationToken): Promise<R> {
         for (const callback of this.codexEventHandlers) {
             callback({ eventType: "request", ...request});
         }
