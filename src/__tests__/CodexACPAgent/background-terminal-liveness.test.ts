@@ -77,27 +77,126 @@ describe("background terminal liveness", () => {
         expect(list).not.toHaveBeenCalled();
     });
 
-    it("bounds the liveness wait for a pending command candidate", async () => {
+    it("bounds a failed prompt-owned turn with a pending command candidate and retains the card", async () => {
         const client = await connectSession(2);
         closeClient = () => client.connection.close();
         const list = vi.fn(async () => await new Promise<never>(() => {}));
         client.setCodexResponse("thread/backgroundTerminals/list", list);
 
-        client.emit(turnStarted("turn-fail"));
-        client.emit(itemStarted(backgroundCommandExecutionItem("echo-candidate"), "turn-fail"));
+        const response = client.sendPrompt([{type: "text", text: "Run a command"}]);
+        await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(1));
+        const clientUserMessageId = client.turnStartParams[0]!["clientUserMessageId"] as string;
+        client.emit(turnStarted());
+        client.emit(itemCompleted(userMessageItem(clientUserMessageId)));
+        client.emit(itemStarted(backgroundCommandExecutionItem("echo-candidate")));
         await settle();
-        client.emit(turnFinished("failed", "turn-fail"));
+        await response;
+        const failedAt = Date.now();
+        client.emit({
+            method: "error",
+            params: {
+                threadId: sessionId, turnId: "turn-1", willRetry: false,
+                error: {
+                    message: "Output token limit reached.", codexErrorInfo: "outputLimitExceeded",
+                    additionalDetails: null, misalignment: null,
+                },
+            },
+        });
+        client.emit(turnFinished("failed", "turn-1"));
 
-        await vi.waitFor(() => expect(toolCallUpdates(client)).toContainEqual(expect.objectContaining({
-            toolCallId: "echo-candidate",
-            status: "failed",
-            content: [{type: "content", content: {
-                type: "text",
-                text: "Tool call failed: the turn ended before it finished.",
-            }}],
-        })), {timeout: 3000});
+        await vi.waitFor(() => expect(stateUpdates(client.transcript).at(-1)).toEqual({
+            state: "idle",
+            stopReason: "error",
+        }), {timeout: 3000});
+        expect(Date.now() - failedAt).toBeLessThan(2800);
         expect(list).toHaveBeenCalledOnce();
+        expect(toolCallUpdates(client).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "echo-candidate"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+        await client.promptRunFinished();
+
+        client.emit(itemCompleted(backgroundCommandExecutionItem("echo-candidate", "completed"), "turn-1"));
+        await settle();
+        const candidateUpdates = toolCallUpdates(client).filter(update =>
+            (update as {toolCallId?: string}).toolCallId === "echo-candidate",
+        );
+        expect(candidateUpdates.at(-1)).toMatchObject({status: "completed"});
+        expect(candidateUpdates.some(update =>
+            (update as {status?: string}).status === "failed",
+        )).toBe(false);
     });
+
+    it.each(["error", "timeout", "empty"] as const)(
+        "keeps an unconfirmed command and its early alias through a first %s lookup and completes it once",
+        async mode => {
+            const client = await connectSession(1, {
+                v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+            });
+            closeClient = () => client.connection.close();
+            const list = vi.fn(async () => {
+                if (mode === "error") throw new Error("background terminal list failed");
+                if (mode === "timeout") return await new Promise<never>(() => {});
+                return {data: [], nextCursor: null};
+            });
+            client.setCodexResponse("thread/backgroundTerminals/list", list);
+
+            client.emit(turnStarted("turn-fail"));
+            client.emit({
+                method: "turn/toolCall/started",
+                params: {
+                    threadId: sessionId, turnId: "turn-fail",
+                    startId: "seg-review", tool: "exec_command", callId: null,
+                },
+            });
+            client.emit({
+                method: "turn/toolCall/resolved",
+                params: {
+                    threadId: sessionId, turnId: "turn-fail",
+                    startId: "seg-review", callId: "call-review", outcome: "linked",
+                },
+            });
+            client.emit(itemStarted(backgroundCommandExecutionItem("call-review"), "turn-fail"));
+            await settle();
+
+            client.emit(turnFinished("failed", "turn-fail"));
+            await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+            if (mode === "timeout") {
+                await new Promise(resolve => setTimeout(resolve, 1150));
+            } else {
+                await settle();
+            }
+
+            const beforeCompletion = toolCallUpdates(client);
+            expect(beforeCompletion.some(update =>
+                (update as {toolCallId?: string, status?: string}).toolCallId === "seg-review"
+                && (update as {status?: string}).status === "failed",
+            )).toBe(false);
+            expect(beforeCompletion.some(update =>
+                (update as {toolCallId?: string}).toolCallId === "call-review",
+            )).toBe(false);
+            const delivery = (client.agent as any).clientDelivery;
+            expect(delivery.toolCallStarts.startIdFor(sessionId, "call-review")).toBe("seg-review");
+
+            client.emit(itemCompleted(backgroundCommandExecutionItem("call-review", "completed"), "turn-fail"));
+            await settle();
+
+            const reviewUpdates = toolCallUpdates(client).filter(update =>
+                ["seg-review", "call-review"].includes((update as {toolCallId: string}).toolCallId),
+            );
+            expect(reviewUpdates.filter(update =>
+                (update as {toolCallId?: string, status?: string}).toolCallId === "seg-review"
+                && (update as {status?: string}).status === "completed",
+            )).toHaveLength(1);
+            expect(reviewUpdates.some(update =>
+                (update as {toolCallId?: string}).toolCallId === "call-review",
+            )).toBe(false);
+            expect(reviewUpdates.some(update =>
+                (update as {status?: string}).status === "failed",
+            )).toBe(false);
+            expect(delivery.toolCallStarts.startIdFor(sessionId, "call-review")).toBeUndefined();
+        },
+    );
 
     it.each(["error", "empty"] as const)(
         "keeps a confirmed background card through a %s lookup and completes it once under its early id",

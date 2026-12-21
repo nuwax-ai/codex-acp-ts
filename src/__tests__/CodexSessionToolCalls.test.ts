@@ -111,4 +111,29 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
         expect(calls.isBackground("bg-live")).toBe(true);
         expect(calls.needsLiveConfirmation()).toBe(false);
     });
+
+    it("retains an inconclusive command candidate across turn cleanup until completion or engine exit", () => {
+        const calls = new CodexSessionToolCalls();
+        calls.start("candidate", {hasTerminal: true, processId: "42", turnId: "turn-1"});
+
+        calls.applyConfirmedLiveProcesses(new Map());
+        expect(calls.isBackground("candidate")).toBe(false);
+        expect(calls.needsLiveConfirmation()).toBe(true);
+        expect(calls.backgroundIds()).toEqual(["candidate"]);
+        expect(calls.finishOutstandingExceptBackground(
+            "Tool call failed: the turn ended before it finished.",
+        ).map(toolCallUpdate)).toEqual([]);
+        calls.clearExceptBackground();
+        expect(calls.has("candidate")).toBe(true);
+
+        calls.complete("candidate");
+        expect(calls.has("candidate")).toBe(false);
+
+        calls.start("candidate-2", {hasTerminal: true, processId: "84", turnId: "turn-1"});
+        calls.applyConfirmedLiveProcesses(new Map());
+        expect(calls.finishOutstanding(
+            "Tool call failed: the nuwax-harness process exited before it finished.",
+        ).map(toolCallUpdate).map(update => update.toolCallId)).toEqual(["candidate-2"]);
+        expect(calls.has("candidate-2")).toBe(false);
+    });
 });

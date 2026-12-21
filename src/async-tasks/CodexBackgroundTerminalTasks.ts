@@ -443,11 +443,29 @@ export class CodexBackgroundTerminalTasks {
         const appServer = this.appServer;
         if (typeof appServer?.backgroundTerminalPages !== "function") return null;
         const generation = this.appServerGeneration;
+        const deadline = Date.now() + BACKGROUND_TERMINAL_QUERY_TIMEOUT_MS;
+        const timeoutError = new Error(
+            `Listing background terminals for thread ${threadId} timed out after ${BACKGROUND_TERMINAL_QUERY_TIMEOUT_MS} ms`,
+        );
+        const queryAbort = new AbortController();
+        const abortQuery = () => {
+            if (!queryAbort.signal.aborted) queryAbort.abort(timeoutError);
+        };
         const readPages = (async (): Promise<ThreadBackgroundTerminal[] | null> => {
             const terminals: ThreadBackgroundTerminal[] = [];
-            for await (const page of appServer.backgroundTerminalPages(threadId)) {
+            for await (const page of appServer.backgroundTerminalPages(threadId, {signal: queryAbort.signal})) {
+                if (queryAbort.signal.aborted) throw timeoutError;
+                if (Date.now() >= deadline) {
+                    abortQuery();
+                    throw timeoutError;
+                }
                 if (!this.isCurrentQuery(appServer, generation)) return null;
                 terminals.push(...page);
+            }
+            if (queryAbort.signal.aborted) throw timeoutError;
+            if (Date.now() >= deadline) {
+                abortQuery();
+                throw timeoutError;
             }
             return terminals;
         })();
@@ -455,7 +473,8 @@ export class CodexBackgroundTerminalTasks {
             const terminals = await withTimeout(
                 readPages,
                 BACKGROUND_TERMINAL_QUERY_TIMEOUT_MS,
-                `Listing background terminals for thread ${threadId} timed out after ${BACKGROUND_TERMINAL_QUERY_TIMEOUT_MS} ms`,
+                timeoutError,
+                abortQuery,
             );
             if (terminals === null || !this.isCurrentQuery(appServer, generation)) return null;
             return {generation, terminals};
@@ -506,10 +525,18 @@ export class CodexBackgroundTerminalTasks {
     }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+async function withTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    error: Error,
+    onTimeout?: () => void,
+): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        timer = setTimeout(() => {
+            reject(error);
+            onTimeout?.();
+        }, timeoutMs);
     });
     try {
         return await Promise.race([promise, timeout]);

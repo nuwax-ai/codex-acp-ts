@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import {EventEmitter} from "node:events";
+import type {CancellationToken} from "vscode-jsonrpc/node";
 import type {ThreadItem} from "../../app-server/v2";
 import {ACPSessionConnection, type UpdateSessionEvent} from "../../ACPSessionConnection";
 import {CodexAppServerClient} from "../../CodexAppServerClient";
@@ -9,6 +10,7 @@ import {ASYNC_TASK_STOP_METHOD} from "../../async-tasks/AsyncTaskExtension";
 import {CodexSubagentEventRouter} from "../../subagents/CodexSubagentEventRouter";
 import type {
     ThreadBackgroundTerminal,
+    ThreadBackgroundTerminalsListParams,
     ThreadBackgroundTerminalsListResponse,
 } from "../../async-tasks/BackgroundTerminalApi";
 import {
@@ -389,12 +391,41 @@ describe("Codex background terminal tasks", () => {
         expect(fixture.list).toHaveBeenNthCalledWith(1, {
             threadId: "thread-1",
             cursor: null,
-        });
+        }, expect.anything());
         expect(fixture.list).toHaveBeenNthCalledWith(2, {
             threadId: "thread-1",
             cursor: "42",
-        });
+        }, expect.anything());
         expect(fixture.updates.filter(update => update.sessionUpdate === "async_task_spawned")).toHaveLength(2);
+    });
+
+    it("cancels the in-flight lookup on timeout and ignores its late page with a next cursor", async () => {
+        const fixture = createFixture();
+        const firstPage = deferred<ThreadBackgroundTerminalsListResponse>();
+        let cancellationToken: CancellationToken | undefined;
+        fixture.list.mockImplementationOnce(async (_params, token) => {
+            cancellationToken = token;
+            return await firstPage.promise;
+        });
+        const failure = fixture.tasks.sync().then(
+            () => null,
+            (error: unknown) => error,
+        );
+
+        await vi.waitFor(() => expect(cancellationToken).toBeDefined());
+        const error = await failure;
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain("timed out after 1000 ms");
+        expect(cancellationToken?.isCancellationRequested).toBe(true);
+        expect(fixture.list).toHaveBeenCalledOnce();
+        expect(fixture.tasks.confirmedLiveProcesses("thread-1")?.size).toBe(0);
+
+        firstPage.resolve(page([terminal({itemId: "command-late"})], "next-page"));
+        await new Promise(resolve => setTimeout(resolve, 20));
+
+        expect(fixture.list).toHaveBeenCalledOnce();
+        expect(fixture.tasks.confirmedLiveProcesses("thread-1")?.size).toBe(0);
+        expect(fixture.updates).toEqual([]);
     });
 
     it("rejects a repeated background terminal cursor", async () => {
@@ -631,7 +662,10 @@ function createFixture(
     beforeUpdate?: (update: UpdateSessionEvent) => void | Promise<void>,
 ) {
     const updates: UpdateSessionEvent[] = [];
-    const list = vi.fn<() => Promise<ThreadBackgroundTerminalsListResponse>>();
+    const list = vi.fn<(
+        params: ThreadBackgroundTerminalsListParams,
+        cancellationToken?: CancellationToken,
+    ) => Promise<ThreadBackgroundTerminalsListResponse>>();
     const terminate = vi.fn();
     const appServer = {
         backgroundTerminalPages: CodexAppServerClient.prototype.backgroundTerminalPages,

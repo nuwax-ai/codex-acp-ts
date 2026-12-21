@@ -27,6 +27,13 @@ export class CodexSessionToolCalls {
         hasTerminal: boolean;
         /** Engine-confirmed live background process; retained across turn endings. */
         background: boolean;
+        /**
+         * A command candidate whose first live confirmation was inconclusive
+         * (lookup failed, timed out, or did not list it while a completion may
+         * still be queued). Keep its card and early alias until the real
+         * completion or the engine exit closes it.
+         */
+        uncertain: boolean;
         /** Engine-assigned process id, matched against the live background terminal list. */
         processId?: string;
         turnId?: string;
@@ -40,6 +47,7 @@ export class CodexSessionToolCalls {
         this.open.set(itemId, {
             hasTerminal,
             background,
+            uncertain: false,
             ...(processId !== undefined ? {processId} : {}),
             ...(turnId !== undefined ? {turnId} : {}),
         });
@@ -85,6 +93,13 @@ export class CodexSessionToolCalls {
             if (entry.background || entry.processId === undefined) continue;
             if (live === undefined || live.get(itemId) === entry.processId) {
                 entry.background = true;
+                entry.uncertain = false;
+            } else {
+                // Absence, an empty list or a failed lookup cannot distinguish
+                // a foreground command from a background one whose process
+                // exited with item/completed still queued. Never fabricate a
+                // foreground failure for that candidate at the turn boundary.
+                entry.uncertain = true;
             }
         }
     }
@@ -102,25 +117,31 @@ export class CodexSessionToolCalls {
         return this.open.has(itemId);
     }
 
-    /** IDs of the background processes that will outlive the current turn. */
+    /** Whether the real completion or engine exit must close this call, not turn cleanup. */
+    private outlivesTurn(entry: {background: boolean; uncertain: boolean}): boolean {
+        return entry.background || entry.uncertain;
+    }
+
+    /** IDs of confirmed background or inconclusive command calls retained across the turn. */
     backgroundIds(): string[] {
-        return [...this.open].filter(([, entry]) => entry.background).map(([itemId]) => itemId);
+        return [...this.open].filter(([, entry]) => this.outlivesTurn(entry)).map(([itemId]) => itemId);
     }
 
     /**
-     * Fails still-open tool calls, except background processes which keep their truthful
-     * `in_progress` state until the engine reports their completion.
+     * Fails still-open tool calls, except confirmed background processes and
+     * inconclusive command candidates, which keep their truthful `in_progress`
+     * state until the engine reports their completion or exits.
      */
     finishOutstandingExceptBackground(message: string): UpdateSessionEvent[] {
         const updates: UpdateSessionEvent[] = [];
-        for (const [itemId, {hasTerminal, background}] of this.open) {
-            if (background) continue;
+        for (const [itemId, entry] of this.open) {
+            if (this.outlivesTurn(entry)) continue;
             updates.push({
                 sessionUpdate: "tool_call_update",
                 toolCallId: itemId,
                 status: "failed",
                 content: [{type: "content", content: {type: "text", text: message}}],
-                ...(hasTerminal ? {
+                ...(entry.hasTerminal ? {
                     _meta: {
                         terminal_exit: {exit_code: null, signal: null, terminal_id: itemId},
                     },
@@ -137,12 +158,13 @@ export class CodexSessionToolCalls {
     }
 
     /**
-     * Drops foreground entries whose turn ended; background processes stay tracked so a
-     * later process restart can still fail them and their real completion is not lost.
+     * Drops foreground entries whose turn ended; confirmed background processes
+     * and inconclusive command candidates stay tracked so a later process
+     * restart can still fail them and their real completion is not lost.
      */
     clearExceptBackground(): void {
-        for (const [itemId] of this.open) {
-            if (!this.isBackground(itemId)) this.open.delete(itemId);
+        for (const [itemId, entry] of this.open) {
+            if (!this.outlivesTurn(entry)) this.open.delete(itemId);
         }
     }
 

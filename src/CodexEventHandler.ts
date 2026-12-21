@@ -730,22 +730,25 @@ export class CodexEventHandler {
                 this.sessionState.currentTurnId = null;
                 this.sessionState.interruptTurnId = null;
                 // unified exec assigns processId to every command at startup, so
-                // processId alone does not mean background. Retain only commands
-                // that the engine's live background-terminal list confirms by
-                // itemId and processId at this turn boundary.
+                // processId alone does not mean background. Mark commands that the
+                // engine's live list confirms by itemId and processId; a failed,
+                // empty or mismatched lookup is inconclusive (the real completion
+                // may still be queued) and must retain the card instead of
+                // fabricating a foreground failure.
                 this.openToolCalls(notification.params.threadId).applyConfirmedLiveProcesses(
                     this.sessionState.asyncTasks.confirmedLiveProcesses(notification.params.threadId),
                 );
                 // Any turn that does not end normally must close the foreground tool calls it left running: the
                 // client shows them as in progress, and an ACP v1 client has no compaction tracker to fall back on.
                 // Without this an interrupted `bash`/MCP call spins until the session is reloaded. Background
-                // processes (confirmed live in the background-terminal list) outlive the turn: the engine reports their
-                // real completion later, so they keep `in_progress` instead of a fabricated failure
+                // processes and command candidates whose live confirmation was inconclusive outlive the turn: the
+                // engine reports their real completion or exit later, so they keep `in_progress` instead of a fabricated failure
                 // (2026-12-17: a `find` moved to the background was marked failed on the output-limit
                 // failure and then flipped to completed when the process exited two minutes later).
                 // A failed turn (output limit, stream error) leaves background
-                // processes running: the engine reports their real completion
-                // later, so they are not failed here. A user interruption
+                // processes and inconclusive command candidates running: the
+                // engine reports their real completion or exits, so they are not
+                // failed here. A user interruption
                 // closes everything, as before: the client is tearing the turn
                 // down and an ACP v1 client has nothing else to end the card.
                 const failedTurn = notification.params.turn.status === "failed";
@@ -782,14 +785,15 @@ export class CodexEventHandler {
                 }
                 const sessionId = this.subagents.notificationSessionId(notification);
                 this.sessionState.toolCallReports.releaseOpen(sessionId);
-                // Running background commands, including ones retained from an
-                // earlier failed turn, outlive whichever turn ends now. Keep
-                // both their open entries and early-card aliases until their
-                // real item completion, engine exit, or session close; every
-                // other alias and open item is released here.
-                const keptBackgroundCalls = new Set(this.sessionState.openToolCalls.backgroundIds());
-                this.sessionState.toolCallStarts.markBackground(sessionId, keptBackgroundCalls);
-                this.sessionState.toolCallStarts.release(sessionId, keptBackgroundCalls);
+                // Background commands and inconclusive command candidates,
+                // including ones retained from an earlier failed turn, outlive
+                // whichever turn ends now. Keep both their open entries and
+                // early-card aliases until their real item completion, engine
+                // exit, or session close; every other alias and open item is
+                // released here.
+                const retainedCalls = new Set(this.sessionState.openToolCalls.backgroundIds());
+                this.sessionState.toolCallStarts.markBackground(sessionId, retainedCalls);
+                this.sessionState.toolCallStarts.release(sessionId, retainedCalls);
                 this.sessionState.openToolCalls.clearExceptBackground();
                 return null;
             case "thread/tokenUsage/updated":

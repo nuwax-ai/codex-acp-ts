@@ -1,4 +1,9 @@
-import {type MessageConnection, RequestType} from "vscode-jsonrpc/node";
+import {
+    CancellationTokenSource,
+    type CancellationToken,
+    type MessageConnection,
+    RequestType,
+} from "vscode-jsonrpc/node";
 import {AppServerConnectionLostError, ConnectionLoss} from "./app-server-recovery/ConnectionLoss";
 import {explainCodexError} from "./CodexErrorExplanations";
 import {McpOauthCompletions} from "./mcp/McpOauthCompletions";
@@ -880,20 +885,49 @@ export class CodexAppServerClient {
         return await this.sendRequest({ method: "thread/compact/start", params: params });
     }
 
-    async threadBackgroundTerminalsList(params: ThreadBackgroundTerminalsListParams): Promise<ThreadBackgroundTerminalsListResponse> {
-        return await this.sendRequest({method: "thread/backgroundTerminals/list", params});
+    async threadBackgroundTerminalsList(
+        params: ThreadBackgroundTerminalsListParams,
+        cancellationToken?: CancellationToken,
+    ): Promise<ThreadBackgroundTerminalsListResponse> {
+        return await this.sendRequest({method: "thread/backgroundTerminals/list", params}, cancellationToken);
     }
 
     async threadBackgroundTerminalsTerminate(params: ThreadBackgroundTerminalsTerminateParams): Promise<ThreadBackgroundTerminalsTerminateResponse> {
         return await this.sendRequest({method: "thread/backgroundTerminals/terminate", params});
     }
 
-    async *backgroundTerminalPages(threadId: string): AsyncGenerator<ThreadBackgroundTerminal[]> {
+    async *backgroundTerminalPages(
+        threadId: string,
+        options: {signal?: AbortSignal} = {},
+    ): AsyncGenerator<ThreadBackgroundTerminal[]> {
+        const {signal} = options;
         const seen = new Set<string>();
         let cursor: string | null = null;
         do {
-            const response = await this.threadBackgroundTerminalsList({threadId, cursor});
+            if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
+            let cancellation: CancellationTokenSource | undefined;
+            let onAbort: (() => void) | undefined;
+            if (signal) {
+                cancellation = new CancellationTokenSource();
+                onAbort = () => cancellation?.cancel();
+                signal.addEventListener("abort", onAbort, {once: true});
+                if (signal.aborted) cancellation.cancel();
+            }
+            let response: ThreadBackgroundTerminalsListResponse;
+            try {
+                response = cancellation
+                    ? await this.threadBackgroundTerminalsList({threadId, cursor}, cancellation.token)
+                    : await this.threadBackgroundTerminalsList({threadId, cursor});
+            } catch (error) {
+                if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
+                throw error;
+            } finally {
+                if (onAbort) signal?.removeEventListener("abort", onAbort);
+                cancellation?.dispose();
+            }
+            if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
             yield response.data;
+            if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
             cursor = response.nextCursor;
             if (cursor !== null) {
                 if (seen.has(cursor)) throw new Error("nuwax-harness returned a repeated background terminal cursor");
@@ -1429,7 +1463,7 @@ export class CodexAppServerClient {
         return [...this.threadLoads.keys()];
     }
 
-    private async sendRequest<R>(request: CodexRequest): Promise<R> {
+    private async sendRequest<R>(request: CodexRequest, cancellationToken?: CancellationToken): Promise<R> {
         for (const callback of this.codexEventHandlers) {
             callback({ eventType: "request", ...request});
         }
@@ -1437,7 +1471,10 @@ export class CodexAppServerClient {
         let result: any;
         try {
             if (loadedThreadId === null) {
-                if (request.params) {
+                if (cancellationToken !== undefined) {
+                    result = await this.connection.sendRequest<R>(request.method, request.params, cancellationToken);
+                }
+                else if (request.params) {
                     result = await this.connection.sendRequest<R>(request.method, request.params)
                 }
                 else {
@@ -1576,6 +1613,12 @@ function extractThreadId(notification: ServerNotification): string | null {
         return params.threadId;
     }
     return null;
+}
+
+function backgroundTerminalsAbortError(signal: AbortSignal): Error {
+    return signal.reason instanceof Error
+        ? signal.reason
+        : new Error("Listing background terminals was aborted.");
 }
 
 function extractTurnRouting(notification: ServerNotification): { threadId: string | null, turnId: string | null } {

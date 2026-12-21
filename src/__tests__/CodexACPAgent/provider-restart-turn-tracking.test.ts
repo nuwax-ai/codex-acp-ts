@@ -884,11 +884,11 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
         )).toBe(false);
     });
 
-    it('v2: a failed turn closes a foreground command with processId when item/completed is missing', async () => {
+    it('v2: a failed turn retains an unconfirmed processId command until its real completion', async () => {
         const client = await connectSession(2);
         closeClient = () => client.connection.close();
-        // The engine's live background list is empty: this `echo` exited in
-        // its foreground turn even though its item/started carried processId.
+        // The live background list is empty, which cannot distinguish a
+        // foreground command from a background one whose completion is queued.
 
         client.emit(turnStarted("turn-fail"));
         client.emit(itemStarted(backgroundCommandExecutionItem("echo-fg"), "turn-fail"));
@@ -896,23 +896,29 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
         client.emit(turnFinished("failed", "turn-fail"));
         await settle();
 
-        const updates = toolCallUpdates(client.transcript);
-        expect(updates).toContainEqual(expect.objectContaining({
-            toolCallId: "echo-fg",
-            status: "failed",
-            content: [{type: "content", content: {
-                type: "text",
-                text: "Tool call failed: the turn ended before it finished.",
-            }}],
-        }));
+        expect(toolCallUpdates(client.transcript).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "echo-fg"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
         expect(JSON.stringify(client.transcript))
             .not.toContain("nuwax-harness process exited before it finished");
+
+        client.emit(itemCompleted(backgroundCommandExecutionItem("echo-fg", "completed"), "turn-fail"));
+        await settle();
+        const updates = toolCallUpdates(client.transcript).filter(update =>
+            (update as {toolCallId?: string}).toolCallId === "echo-fg",
+        );
+        expect(updates.at(-1)).toMatchObject({status: "completed"});
+        expect(updates.some(update =>
+            (update as {status?: string}).status === "failed",
+        )).toBe(false);
     });
 
-    it('v2: a completed turn drops an exited processId command so a later restart does not fail it', async () => {
+    it('v2: a completed turn retains an unconfirmed processId command and fails it only when the engine exits', async () => {
         const client = await connectSession(2);
         closeClient = () => client.connection.close();
-        // No live background terminal confirms `echo-old` after its turn.
+        // No live background terminal confirms `echo-old` after its turn, but
+        // absence from the list alone is not proof that the tool already failed.
 
         client.emit(turnStarted("turn-old"));
         client.emit(itemStarted(backgroundCommandExecutionItem("echo-old"), "turn-old"));
@@ -930,9 +936,18 @@ describe('provider restart fails outstanding tool calls left open by the cut-off
         await client.request(acpV2.methods.agent.providers.set, setProviderParams());
         await settle();
 
-        expect(toolCallUpdates(client.transcript.slice(beforeRestart)).some(update =>
-            (update as {toolCallId?: string, status?: string}).toolCallId === "echo-old"
+        const restartUpdates = toolCallUpdates(client.transcript.slice(beforeRestart));
+        expect(restartUpdates).toContainEqual(expect.objectContaining({
+            toolCallId: "echo-old",
+            status: "failed",
+            content: [{type: "content", content: {
+                type: "text",
+                text: "Tool call failed: the nuwax-harness process exited before it finished.",
+            }}],
+        }));
+        expect(restartUpdates.filter(update =>
+            (update as {toolCallId?: string}).toolCallId === "echo-old"
             && (update as {status?: string}).status === "failed",
-        )).toBe(false);
+        )).toHaveLength(1);
     });
 });

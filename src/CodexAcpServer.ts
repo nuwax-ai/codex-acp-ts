@@ -1888,8 +1888,8 @@ export class CodexAcpServer {
      * Fails every early card with no tracked item and every tool call this session's
      * tracker still has open (a provider restart's dead app-server process never sent
      * `item/completed` for it). Covers early cards still waiting for `item/started`,
-     * foreground calls of a cut-off turn, and background processes retained across a
-     * completed or failed turn. A tracked item is failed once through its early-card
+     * foreground calls of a cut-off turn, and background processes or inconclusive
+     * command candidates retained across a completed or failed turn. A tracked item is failed once through its early-card
      * alias. The old engine is gone, so no `item/completed` can still arrive.
      */
     private async finishOutstandingToolCalls(session: SessionState): Promise<void> {
@@ -1906,8 +1906,9 @@ export class CodexAcpServer {
 
     /**
      * Ends only the foreground calls a failed turn left open. Background
-     * processes still running are kept in_progress: the engine remains alive
-     * and will report their real completion later. Unlike an engine exit, this
+     * processes still running and command candidates with an inconclusive live
+     * lookup are kept in_progress: the engine remains alive and will report
+     * their real completion later. Unlike an engine exit, this
      * must not use the process-exited failure text.
      */
     private async finishFailedTurnToolCalls(session: SessionState): Promise<void> {
