@@ -27,6 +27,16 @@
       "quota": {
         "token_count": null,
         "model_usage": []
+      },
+      "codex": {
+        "sessionFailure": {
+          "kind": "provider_error",
+          "category": "service",
+          "actions": [
+            "retry"
+          ],
+          "message": "/test/cwd is not a git repository"
+        }
       }
     }
   }

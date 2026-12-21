@@ -5636,6 +5636,7 @@ export class CodexAcpServer {
                     commandResult.turnCompleted?.turn.id ?? sessionState.currentTurnId,
                 );
                 if (terminalFailure) {
+                    // Slash commands never named the session; keep it that way.
                     return terminalFailure;
                 }
                 if (commandResult.turnCompleted?.turn.status === "completed") {
@@ -5763,7 +5764,9 @@ export class CodexAcpServer {
                 turnCompleted.turn.id,
             );
             if (terminalFailure) {
-                return terminalFailure;
+                return await this.keepFallbackTitleOnTerminalFailure(
+                    sessionState, terminalFailure, params.prompt, pendingInsertion === undefined,
+                );
             }
 
             await eventHandler.flushPendingPlanUpdates();
@@ -5881,7 +5884,9 @@ export class CodexAcpServer {
                         turnCompleted.turn.id,
                     );
                     if (implementationFailure) {
-                        return implementationFailure;
+                        return await this.keepFallbackTitleOnTerminalFailure(
+                            sessionState, implementationFailure, params.prompt, pendingInsertion === undefined,
+                        );
                     }
                 }
             }
@@ -6152,6 +6157,30 @@ export class CodexAcpServer {
                 ...failureMeta,
             },
         };
+    }
+
+    /**
+     * A generic failed turn used to fall through as a successful `end_turn` and still named the
+     * session after the prompt. The title has nothing to do with the failure, so it is kept for
+     * the failure kinds that only start riding on the result `_meta` now; the context and
+     * output-limit kinds keep their older contract (no title on a failed first turn).
+     */
+    private async keepFallbackTitleOnTerminalFailure(
+        sessionState: SessionState,
+        failure: acp.PromptResponse,
+        prompt: acp.ContentBlock[] | undefined,
+        allowTitle: boolean,
+    ): Promise<acp.PromptResponse> {
+        const kind = (failure._meta?.["codex"] as {sessionFailure?: {kind?: string}} | undefined)
+            ?.sessionFailure?.kind;
+        const newlyReported = kind !== undefined
+            && kind !== "context_exhausted"
+            && kind !== "input_too_large"
+            && kind !== "output_limit";
+        if (newlyReported && allowTitle && prompt !== undefined) {
+            await this.publishFallbackSessionTitle(sessionState, this.createPromptFallbackTitle(prompt));
+        }
+        return failure;
     }
 
     /** `_meta.quota`: the usage of the whole prompt, the same counts as {@link buildPromptUsage}. */

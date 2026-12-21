@@ -505,7 +505,11 @@ describe("CodexEventHandler - auth error events", () => {
         }, false, {_meta: {jetbrains: {air: {version, capabilities: ["sessionFailure"]}}}} as acp.ClientCapabilities);
 
         expect(result).toMatchObject({stopReason: "end_turn"});
-        expect(JSON.stringify(result)).not.toContain("sessionFailure");
+        // Not negotiated: no typed `session_failure` update. The generic terminal failure still
+        // rides on the result `_meta` for every client (2026-12-21), as for any legacy client.
+        expect((result as { _meta?: unknown })._meta).toMatchObject({
+            codex: {sessionFailure: {kind: "overloaded", message: "legacy fallback"}},
+        });
         expect(updates).toEqual([expect.objectContaining({sessionUpdate: "agent_message_chunk"})]);
     });
 

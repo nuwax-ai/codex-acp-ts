@@ -157,6 +157,54 @@ describe("typed session failures over ACP transport", () => {
         expect(JSON.stringify(fixture.updates)).toContain("ran out of room");
     });
 
+    it("reports a generic failed turn to legacy clients on the prompt result", async () => {
+        const fixture = createWireFixture();
+        // A legacy client (no typed session-failure capability), and a turn that
+        // app-server ends with status "failed" without any willRetry=false `error`
+        // notification of its own (2026-12-21: a provider outage).
+        await fixture.initialize({});
+        const sessionState = createTestSessionState({
+            sessionId: "wire-legacy-generic-failure",
+            account: {type: "apiKey"},
+        });
+        vi.spyOn(fixture.server, "getSessionState").mockReturnValue(sessionState);
+        vi.spyOn(fixture.appServer, "turnStart").mockResolvedValue({
+            turn: createTurn("inProgress"),
+        });
+        vi.spyOn(fixture.appServer, "awaitTurnCompleted").mockImplementation(async () => ({
+            threadId: sessionState.sessionId,
+            turn: {
+                ...createTurn("completed"),
+                status: "failed",
+                error: {
+                    message: "unexpected status 503 Service Unavailable",
+                    codexErrorInfo: null,
+                    additionalDetails: null,
+                    misalignment: null,
+                },
+            },
+        }));
+
+        const response = await fixture.client.request(acp.methods.agent.session.prompt, {
+            sessionId: sessionState.sessionId,
+            prompt: [{type: "text", text: "hello"}],
+        });
+        await fixture.codexClient.waitForSessionNotifications(sessionState.sessionId);
+
+        // The legacy contract is unchanged: the prompt still resolves end_turn and no
+        // `session_failure` update is sent; the terminal failure rides on the result `_meta`.
+        expect(response.stopReason).toBe("end_turn");
+        expect(response._meta).toMatchObject({
+            codex: {
+                sessionFailure: {
+                    kind: "provider_error",
+                    message: "unexpected status 503 Service Unavailable",
+                },
+            },
+        });
+        expect(JSON.stringify(fixture.updates)).not.toContain("session_failure");
+    });
+
     it("exposes input-too-large as a request failure to legacy clients", async () => {
         const fixture = createWireFixture();
         await fixture.initialize({});

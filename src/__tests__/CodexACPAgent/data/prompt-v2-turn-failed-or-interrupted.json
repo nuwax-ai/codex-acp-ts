@@ -78,6 +78,16 @@
             "quota": {
               "token_count": null,
               "model_usage": []
+            },
+            "codex": {
+              "sessionFailure": {
+                "kind": "provider_error",
+                "category": "service",
+                "actions": [
+                  "retry"
+                ],
+                "message": "Turn failed"
+              }
             }
           },
           "state": "idle",

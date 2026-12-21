@@ -364,15 +364,16 @@ export class CodexEventHandler {
 
     /**
      * `_meta.codex.sessionFailure` for clients that do not understand typed
-     * session failures. Context/input exhaustion and exhausted output-limit
-     * recovery are actionable terminal failures; other errors keep their
-     * text-only contract.
+     * session failures. Every terminal turn failure is reported here, because
+     * the prompt still resolves `end_turn` for these clients and the result
+     * `_meta` is the only standard place a client can learn that the turn
+     * failed (2026-12-21: a provider outage resolved as a successful turn).
      */
     private legacyTerminalFailureMeta(
         failure: NonNullable<SessionState["sessionFailure"]>,
     ): Record<string, unknown> | null {
         const kind = this.failureKindById.get(failure.id);
-        if (kind !== "context_exhausted" && kind !== "input_too_large" && kind !== "output_limit") {
+        if (kind === undefined) {
             return null;
         }
         return {
@@ -482,13 +483,20 @@ export class CodexEventHandler {
             return;
         }
         const activeFailure = this.sessionState.sessionFailure;
-        if (!this.supportsTypedSessionFailures
-            || turn.status !== "failed"
-            || this.failure !== null
-            || this.failureTurnIdById.get(activeFailure?.id ?? "") === turn.id && activeFailure?.severity === "error") {
+        // The confirmed `turn/completed` failure is recorded for legacy clients too: their
+        // prompt still resolves `end_turn`, so the result `_meta` (see legacyTerminalFailureMeta)
+        // is the only standard place they can learn that the turn failed. Nothing is published
+        // as a session update for them.
+        const alreadyRecordedForTurn =
+            this.failureTurnIdById.get(activeFailure?.id ?? "") === turn.id && activeFailure?.severity === "error";
+        if (turn.status !== "failed" || this.failure !== null || alreadyRecordedForTurn) {
             return;
         }
-        const error = turn.error ?? {
+        // A legacy client's terminal `error` notification is not recorded as a typed failure
+        // above; when `turn/completed` carries no error of its own, that notification is the
+        // only source of the real reason (and of the failure kind).
+        const terminalError = this.terminalTurnError?.turnId === turn.id ? this.terminalTurnError.error : null;
+        const error = turn.error ?? terminalError ?? {
             message: "Turn failed",
             codexErrorInfo: null,
             additionalDetails: null,

@@ -8,6 +8,16 @@
     "quota": {
       "token_count": null,
       "model_usage": []
+    },
+    "codex": {
+      "sessionFailure": {
+        "kind": "overloaded",
+        "category": "service",
+        "actions": [
+          "retry"
+        ],
+        "message": "Provider unavailable"
+      }
     }
   },
   "state": "idle",
