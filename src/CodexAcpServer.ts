@@ -355,6 +355,8 @@ export interface SessionFailure {
     severity: SessionFailureSeverity;
     title: string;
     details?: string;
+    /** A sentence this adapter wrote for the user (known condition, known remedy). Absent otherwise. */
+    guidance?: string;
     actions: SessionFailureAction[];
 }
 

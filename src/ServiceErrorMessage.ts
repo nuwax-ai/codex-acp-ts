@@ -30,13 +30,27 @@ function workspaceRoutingUnavailableMessage(text: string): string {
 }
 
 /**
+ * The explanation this adapter writes for the user, when it has one for this error.
+ *
+ * Only a curated sentence qualifies (a known condition with a known remedy). Everything else —
+ * the provider's own diagnostic, an upstream `model_not_found`, a gateway envelope we only
+ * unwrap — is not guidance, and clients render their own localized copy for it.
+ */
+export function userFacingServiceExplanation(text: string): string | null {
+    if (isWorkspaceRoutingUnavailableMessage(text)) return workspaceRoutingUnavailableMessage(text);
+    const value = parseJson(text);
+    if (value !== undefined && isInvalidEncryptedContentError(value)) return INVALID_ENCRYPTED_CONTENT_MESSAGE;
+    return null;
+}
+
+/**
  * Reads the message of a known service error envelope, or adds a human-readable explanation.
  */
 export function readableServiceErrorMessage(text: string): string {
-    if (isWorkspaceRoutingUnavailableMessage(text)) return workspaceRoutingUnavailableMessage(text);
+    const explanation = userFacingServiceExplanation(text);
+    if (explanation !== null) return explanation;
     const value = parseJson(text);
     if (value === undefined) return text;
-    if (isInvalidEncryptedContentError(value)) return INVALID_ENCRYPTED_CONTENT_MESSAGE;
     if (!isObject(value)
         || Object.keys(value).some(key => !["type", "status", "error"].includes(key))
         || value["type"] !== "error"

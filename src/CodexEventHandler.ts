@@ -75,7 +75,7 @@ import {mergeRateLimitSnapshot} from "./RateLimitsMap";
 import {AGENT_FILE_CHANGE_REPORT_MAX_DIFF_BYTES} from "./AgentFileChangeReport";
 import {createSessionNotice} from "./SessionNotice";
 import {isStaleAutomaticTitleEcho} from "./SessionIndexTitles";
-import {readableServiceErrorMessage} from "./ServiceErrorMessage";
+import {readableServiceErrorMessage, userFacingServiceExplanation} from "./ServiceErrorMessage";
 
 export { stripShellPrefix };
 
@@ -385,6 +385,7 @@ export class CodexEventHandler {
                     category: failure.category,
                     actions: failure.actions,
                     ...(kind === "output_limit" ? {} : {message: failure.title}),
+                    ...(failure.guidance === undefined ? {} : {guidance: failure.guidance}),
                 },
             },
         };
@@ -1516,12 +1517,15 @@ export class CodexEventHandler {
         const id = this.activeFailureIdByScope.get(scope)
             ?? this.allocateFailureId(scope, turnId);
         const previous = this.failuresById.get(id);
+        const guidance = userFacingServiceExplanation(title);
         const failure: NonNullable<SessionState["sessionFailure"]> = {
             id,
             revision: nextSessionFailureRevision(previous, id),
             category: policy.category,
             severity,
             title: readableServiceErrorMessage(title),
+            // Only the adapter's own curated sentence counts as guidance for the user.
+            ...(guidance === null ? {} : {guidance}),
             actions: actionsOverride ?? policy.actions,
         };
         this.failuresById.set(id, failure);

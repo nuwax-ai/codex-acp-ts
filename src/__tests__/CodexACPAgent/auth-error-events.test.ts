@@ -513,6 +513,27 @@ describe("CodexEventHandler - auth error events", () => {
         expect(updates).toEqual([expect.objectContaining({sessionUpdate: "agent_message_chunk"})]);
     });
 
+    it("marks only the adapter's own explanation as guidance on the terminal failure meta", async () => {
+        // A curated explanation (known condition, known remedy) is guidance for the user…
+        const explained = await runPromptWithError(createTestSessionState({
+            sessionId: "guidance-session", account: {type: "apiKey"},
+        }), {
+            message: invalidEncryptedContentGatewayError, codexErrorInfo: "badRequest", additionalDetails: null, misalignment: null,
+        }, false);
+        expect((explained.result as { _meta?: { codex?: { sessionFailure?: { guidance?: string } } } })._meta?.codex?.sessionFailure?.guidance)
+            .toContain("Switch back to the previous provider or start a new thread.");
+
+        // …while an upstream diagnostic that merely shares the category is not guidance.
+        const diagnostic = await runPromptWithError(createTestSessionState({
+            sessionId: "no-guidance-session", account: {type: "apiKey"},
+        }), {
+            message: 'The model `gpt-nope` does not exist or you do not have access to it.', codexErrorInfo: "modelNotFound", additionalDetails: null, misalignment: null,
+        }, false);
+        const failure = (diagnostic.result as { _meta?: { codex?: { sessionFailure?: Record<string, unknown> } } })._meta?.codex?.sessionFailure ?? {};
+        expect(failure).toMatchObject({kind: "bad_request", category: "request"});
+        expect(failure).not.toHaveProperty("guidance");
+    });
+
     it("sends no raw error text to a client that declared it reads the terminal failure meta", async () => {
         // `_meta.codex.terminalFailureMeta`: the client shows its own localized copy from the
         // result `_meta`; the raw provider text must not also become an assistant message.

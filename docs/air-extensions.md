@@ -986,6 +986,10 @@ Every terminal failure of the turn is reported on `PromptResponse._meta` in a ge
 { "stopReason": "end_turn", "_meta": { "quota": {}, "codex": { "sessionFailure": { "kind": "transport_lost", "category": "connection", "actions": ["retry", "new_session"], "message": "…" } } } }
 ```
 
+`message` is the diagnostic text (the provider's own wording when the adapter has none).
+`guidance` is present only when the adapter itself wrote the sentence for a known condition with a
+known remedy (for example switching back to the previous provider after an `invalid_encrypted_content`
+error); a client renders `guidance` as is and uses its own localized copy for every other failure.
 The same text is also emitted as an `agent_message_chunk`, so a client that ignores `_meta` still
 shows the error. A client that renders the failure itself from `_meta` declares
 `clientCapabilities._meta.codex.terminalFailureMeta: true` at `initialize`; it then gets no error
