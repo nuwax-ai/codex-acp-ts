@@ -117,6 +117,17 @@ export function clientSupportsAirCapability(
         && supported.includes(capability);
 }
 
+/**
+ * Generic (non-AIR) client flag: the client acts on `_meta.codex.sessionFailure` of the
+ * prompt result. Such a client shows its own localized copy, so the raw error must not also
+ * be emitted as an assistant message (it would be stored as the answer and replayed as history).
+ */
+export function clientReadsTerminalFailureMeta(capabilities: unknown): boolean {
+    const meta = asRecord(asRecord(capabilities)?.["_meta"]);
+    const codex = asRecord(meta?.["codex"]);
+    return codex?.["terminalFailureMeta"] === true;
+}
+
 /** Read custom instructions from `session/new` metadata. */
 export function airCustomInstructions(meta: unknown): string | undefined {
     const root = asRecord(meta);

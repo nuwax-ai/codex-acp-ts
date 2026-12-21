@@ -224,6 +224,7 @@ import {
     AIR_EXTENSION_VERSION_KEY,
     AIR_META_KEY,
     AIR_SESSION_FAILURE_KEY,
+    clientReadsTerminalFailureMeta,
     clientSupportsAirCapability,
     JETBRAINS_META_KEY,
     publishAirSessionMetadata,
@@ -1762,6 +1763,7 @@ export class CodexAcpServer {
                         // Baseline replays a resumed session's history: its
                         // compaction items are finished events.
                         true,
+                        clientReadsTerminalFailureMeta(this.clientCapabilities),
                     );
                 }
                 await this.trackCodexForegroundWork(sessionState, event);
@@ -5479,6 +5481,8 @@ export class CodexAcpServer {
                 agentFileChangeReportRequest !== null,
                 clientSupportsCompaction(this.clientCapabilities),
                 clientSupportsNotices(this.clientCapabilities),
+                undefined,
+                clientReadsTerminalFailureMeta(this.clientCapabilities),
             );
             eventHandler = promptEventHandler;
             const permissionLifecycle = this.permissionLifecycleContext(sessionState);

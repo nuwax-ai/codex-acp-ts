@@ -977,6 +977,20 @@ It does not go out as a `sessionFailure` record. Errors still use `sessionFailur
 - A retry warning, a failure of another turn, a failure after the prompt ended, and a notice go in a `session_info_update`.
 - A warning does not end a turn.
 
+### Clients without the `sessionFailure` extension
+
+A client that does not declare the extension still resolves every prompt with `end_turn`.
+Every terminal failure of the turn is reported on `PromptResponse._meta` in a generic namespace:
+
+```json
+{ "stopReason": "end_turn", "_meta": { "quota": {}, "codex": { "sessionFailure": { "kind": "transport_lost", "category": "connection", "actions": ["retry", "new_session"], "message": "…" } } } }
+```
+
+The same text is also emitted as an `agent_message_chunk`, so a client that ignores `_meta` still
+shows the error. A client that renders the failure itself from `_meta` declares
+`clientCapabilities._meta.codex.terminalFailureMeta: true` at `initialize`; it then gets no error
+text as an assistant message, because that text would be stored as the answer and replayed as history.
+
 ### Categories and actions
 
 | Codex condition | Category | Actions |

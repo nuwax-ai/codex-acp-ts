@@ -513,6 +513,23 @@ describe("CodexEventHandler - auth error events", () => {
         expect(updates).toEqual([expect.objectContaining({sessionUpdate: "agent_message_chunk"})]);
     });
 
+    it("sends no raw error text to a client that declared it reads the terminal failure meta", async () => {
+        // `_meta.codex.terminalFailureMeta`: the client shows its own localized copy from the
+        // result `_meta`; the raw provider text must not also become an assistant message.
+        const {result, updates} = await runPromptWithError(createTestSessionState({
+            sessionId: "terminal-failure-meta-session", account: {type: "apiKey"},
+        }), {
+            message: "legacy fallback", codexErrorInfo: "serverOverloaded", additionalDetails: null, misalignment: null,
+        }, false, {_meta: {codex: {terminalFailureMeta: true}}} as acp.ClientCapabilities);
+
+        expect(result).toMatchObject({stopReason: "end_turn"});
+        expect((result as { _meta?: unknown })._meta).toMatchObject({
+            codex: {sessionFailure: {kind: "overloaded", message: "legacy fallback"}},
+        });
+        expect(JSON.stringify(updates)).not.toContain("legacy fallback");
+        expect(updates).not.toEqual(expect.arrayContaining([expect.objectContaining({sessionUpdate: "agent_message_chunk"})]));
+    });
+
     it.each([
         ["connection", {responseStreamDisconnected: {httpStatusCode: 503}}],
         ["limit", {responseStreamDisconnected: {httpStatusCode: 429}}],

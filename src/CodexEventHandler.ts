@@ -282,6 +282,8 @@ export class CodexEventHandler {
          * compaction on a freshly resumed session.
          */
         private readonly resumeReplayCompactions = false,
+        /** The client declared (`_meta.codex.terminalFailureMeta`) that it acts on the result failure meta. */
+        private readonly clientReadsTerminalFailureMeta = false,
     ) {
         this.onAccountUpdated = onAccountUpdated;
         this.sessionState = sessionState;
@@ -1450,6 +1452,12 @@ export class CodexEventHandler {
         if (this.supportsTypedSessionFailures) {
             // app-server guarantees willRetry=false interrupts this turn; the terminal failure is
             // returned once on PromptResponse._meta rather than duplicated as a session update.
+            this.recordTypedSessionFailure(params);
+            return null;
+        }
+        if (this.clientReadsTerminalFailureMeta) {
+            // Same contract as above for a client that declared it acts on the result `_meta`:
+            // no raw error text as an assistant message, the failure rides on the result only.
             this.recordTypedSessionFailure(params);
             return null;
         }
