@@ -734,7 +734,7 @@ describe("Approval Events", () => {
             // The file change already started, so the request keeps its status and kind.
             expect(permissionRequest().toolCall).toEqual({
                 toolCallId: "file-item",
-                title: "Editing files",
+                title: "Edit",
                 locations: [{path: "/workspace/a.ts"}, {path: "/workspace/b.ts"}],
             });
             expect(permissionRequest()).toMatchObject({

@@ -12,7 +12,7 @@
       "subject": {
         "toolCall": {
           "toolCallId": "edit-item-1",
-          "title": "Edit files",
+          "title": "Edit",
           "kind": "edit",
           "status": "pending"
         },

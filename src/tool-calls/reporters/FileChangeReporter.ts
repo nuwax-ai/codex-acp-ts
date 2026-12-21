@@ -18,7 +18,7 @@ import {toTerminalToolStatus, toToolStatus} from "./ToolStatus";
 
 type FileChangeItem = ThreadItem & {type: "fileChange"};
 
-const FILE_CHANGE_TITLE = "Editing files";
+const FILE_CHANGE_TITLE = "Edit";
 
 /**
  * Reports a Codex file change from the Codex diff alone. The reporter never reads the file.
@@ -63,7 +63,7 @@ export class FileChangeReporter {
             title: FILE_CHANGE_TITLE,
             ...(item === undefined ? {kind: "edit", status: "pending"} : {}),
             locations: [...new Set(item?.changes.map(change => change.path) ?? [])],
-            standard: {kind: "edit", status: "pending", title: "Edit files"},
+            standard: {kind: "edit", status: "pending", title: "Edit"},
         };
     }
 }

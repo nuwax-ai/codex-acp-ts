@@ -7,7 +7,7 @@
         "sessionUpdate": "tool_call",
         "toolCallId": "file-change-3",
         "kind": "edit",
-        "title": "Editing files",
+        "title": "Edit",
         "status": "completed",
         "content": [
           {

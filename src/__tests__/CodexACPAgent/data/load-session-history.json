@@ -245,7 +245,7 @@
         "sessionUpdate": "tool_call",
         "toolCallId": "item-file-1",
         "kind": "edit",
-        "title": "Editing files",
+        "title": "Edit",
         "status": "completed",
         "content": [
           {
