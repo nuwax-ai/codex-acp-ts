@@ -120,6 +120,54 @@ import type {
     ThreadBackgroundTerminalsListResponse,
 } from "./async-tasks/BackgroundTerminalApi";
 
+/** Bound unresolved background-terminal list RPCs per client and per thread. */
+const MAX_PENDING_BACKGROUND_TERMINAL_LIST_REQUESTS = 4;
+const pendingBackgroundTerminalLists = new WeakMap<object, Map<string, number>>();
+const activeBackgroundTerminalListQueries = new WeakMap<object, Set<string>>();
+
+function pendingBackgroundTerminalListCounts(client: object): Map<string, number> {
+    let pending = pendingBackgroundTerminalLists.get(client);
+    if (!pending) {
+        pending = new Map();
+        pendingBackgroundTerminalLists.set(client, pending);
+    }
+    return pending;
+}
+
+/** Whether a new list RPC may start without accumulating unanswered requests. */
+export function canStartBackgroundTerminalList(client: object, threadId: string): boolean {
+    if (activeBackgroundTerminalListQueries.get(client)?.has(threadId)) return false;
+    const pending = pendingBackgroundTerminalLists.get(client);
+    if (!pending) return true;
+    if ((pending.get(threadId) ?? 0) > 0) return false;
+    let total = 0;
+    for (const count of pending.values()) total += count;
+    return total < MAX_PENDING_BACKGROUND_TERMINAL_LIST_REQUESTS;
+}
+
+function beginBackgroundTerminalListQuery(client: object, threadId: string): () => void {
+    let active = activeBackgroundTerminalListQueries.get(client);
+    if (!active) {
+        active = new Set();
+        activeBackgroundTerminalListQueries.set(client, active);
+    }
+    active.add(threadId);
+    return () => active.delete(threadId);
+}
+
+function beginBackgroundTerminalList(client: object, threadId: string): () => void {
+    const pending = pendingBackgroundTerminalListCounts(client);
+    pending.set(threadId, (pending.get(threadId) ?? 0) + 1);
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        const remaining = (pending.get(threadId) ?? 1) - 1;
+        if (remaining > 0) pending.set(threadId, remaining);
+        else pending.delete(threadId);
+    };
+}
+
 export interface ApprovalHandler {
     handleCommandExecution(params: CommandExecutionRequestApprovalParams): Promise<CommandExecutionRequestApprovalResponse>;
     handleFileChange(params: FileChangeRequestApprovalParams): Promise<FileChangeRequestApprovalResponse>;
@@ -892,6 +940,16 @@ export class CodexAppServerClient {
         return await this.sendRequest({method: "thread/backgroundTerminals/list", params}, cancellationToken);
     }
 
+    /** Unanswered background-terminal list RPCs, for one thread or the whole connection. */
+    backgroundTerminalListRequestsInFlight(threadId?: string): number {
+        const pending = pendingBackgroundTerminalLists.get(this);
+        if (!pending) return 0;
+        if (threadId !== undefined) return pending.get(threadId) ?? 0;
+        let total = 0;
+        for (const count of pending.values()) total += count;
+        return total;
+    }
+
     async threadBackgroundTerminalsTerminate(params: ThreadBackgroundTerminalsTerminateParams): Promise<ThreadBackgroundTerminalsTerminateResponse> {
         return await this.sendRequest({method: "thread/backgroundTerminals/terminate", params});
     }
@@ -901,39 +959,56 @@ export class CodexAppServerClient {
         options: {signal?: AbortSignal} = {},
     ): AsyncGenerator<ThreadBackgroundTerminal[]> {
         const {signal} = options;
-        const seen = new Set<string>();
-        let cursor: string | null = null;
-        do {
-            if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
-            let cancellation: CancellationTokenSource | undefined;
-            let onAbort: (() => void) | undefined;
-            if (signal) {
-                cancellation = new CancellationTokenSource();
-                onAbort = () => cancellation?.cancel();
-                signal.addEventListener("abort", onAbort, {once: true});
-                if (signal.aborted) cancellation.cancel();
-            }
-            let response: ThreadBackgroundTerminalsListResponse;
-            try {
-                response = cancellation
-                    ? await this.threadBackgroundTerminalsList({threadId, cursor}, cancellation.token)
-                    : await this.threadBackgroundTerminalsList({threadId, cursor});
-            } catch (error) {
+        if (!canStartBackgroundTerminalList(this, threadId)) return;
+        const endQuery = beginBackgroundTerminalListQuery(this, threadId);
+        try {
+            const seen = new Set<string>();
+            let cursor: string | null = null;
+            do {
                 if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
-                throw error;
-            } finally {
-                if (onAbort) signal?.removeEventListener("abort", onAbort);
-                cancellation?.dispose();
-            }
-            if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
-            yield response.data;
-            if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
-            cursor = response.nextCursor;
-            if (cursor !== null) {
-                if (seen.has(cursor)) throw new Error("nuwax-harness returned a repeated background terminal cursor");
-                seen.add(cursor);
-            }
-        } while (cursor !== null);
+                let cancellation: CancellationTokenSource | undefined;
+                let onAbort: (() => void) | undefined;
+                if (signal) {
+                    cancellation = new CancellationTokenSource();
+                    onAbort = () => cancellation?.cancel();
+                    signal.addEventListener("abort", onAbort, {once: true});
+                    if (signal.aborted) cancellation.cancel();
+                }
+                const releaseRequest = beginBackgroundTerminalList(this, threadId);
+                let request: Promise<ThreadBackgroundTerminalsListResponse>;
+                try {
+                    request = cancellation
+                        ? this.threadBackgroundTerminalsList({threadId, cursor}, cancellation.token)
+                        : this.threadBackgroundTerminalsList({threadId, cursor});
+                    void request.then(releaseRequest, releaseRequest);
+                } catch (error) {
+                    releaseRequest();
+                    if (onAbort) signal?.removeEventListener("abort", onAbort);
+                    cancellation?.dispose();
+                    throw error;
+                }
+                let response: ThreadBackgroundTerminalsListResponse;
+                try {
+                    response = await awaitWithAbort(request, signal);
+                } catch (error) {
+                    if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
+                    throw error;
+                } finally {
+                    if (onAbort) signal?.removeEventListener("abort", onAbort);
+                    cancellation?.dispose();
+                }
+                if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
+                yield response.data;
+                if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
+                cursor = response.nextCursor;
+                if (cursor !== null) {
+                    if (seen.has(cursor)) throw new Error("nuwax-harness returned a repeated background terminal cursor");
+                    seen.add(cursor);
+                }
+            } while (cursor !== null);
+        } finally {
+            endQuery();
+        }
     }
 
     async threadGoalSet(params: ThreadGoalSetParams): Promise<ThreadGoalSetResponse> {
@@ -1619,6 +1694,21 @@ function backgroundTerminalsAbortError(signal: AbortSignal): Error {
     return signal.reason instanceof Error
         ? signal.reason
         : new Error("Listing background terminals was aborted.");
+}
+
+async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return await promise;
+    if (signal.aborted) throw backgroundTerminalsAbortError(signal);
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(backgroundTerminalsAbortError(signal));
+        signal.addEventListener("abort", onAbort, {once: true});
+    });
+    try {
+        return await Promise.race([promise, aborted]);
+    } finally {
+        if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
 }
 
 function extractTurnRouting(notification: ServerNotification): { threadId: string | null, turnId: string | null } {

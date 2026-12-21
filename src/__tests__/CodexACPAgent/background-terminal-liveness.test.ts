@@ -277,4 +277,126 @@ describe("background terminal liveness", () => {
             expect(delivery.toolCallStarts.startIdFor(sessionId, "call-review")).toBeUndefined();
         },
     );
+
+    it("preserves an older uncertain card and its early alias when a later turn is interrupted", async () => {
+        const client = await connectSession(1, {
+            v1ClientCapabilities: {_meta: {jetbrains: {air: {version: 1}}}},
+        });
+        closeClient = () => client.connection.close();
+        const list = vi.fn(async () => ({data: [], nextCursor: null}));
+        client.setCodexResponse("thread/backgroundTerminals/list", list);
+
+        client.emit(turnStarted("turn-old"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {
+                threadId: sessionId, turnId: "turn-old",
+                startId: "seg-review", tool: "exec_command", callId: null,
+            },
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {
+                threadId: sessionId, turnId: "turn-old",
+                startId: "seg-review", callId: "call-review", outcome: "linked",
+            },
+        });
+        client.emit(itemStarted(backgroundCommandExecutionItem("call-review"), "turn-old"));
+        await settle();
+        client.emit(turnCompleted("turn-old"));
+        await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+        await settle();
+
+        client.emit(turnStarted("turn-interrupt"));
+        client.emit({
+            method: "turn/toolCall/started",
+            params: {
+                threadId: sessionId, turnId: "turn-interrupt",
+                startId: "seg-current", tool: "exec_command", callId: null,
+            },
+        });
+        client.emit({
+            method: "turn/toolCall/resolved",
+            params: {
+                threadId: sessionId, turnId: "turn-interrupt",
+                startId: "seg-current", callId: "call-current", outcome: "linked",
+            },
+        });
+        client.emit(itemStarted(commandExecutionItem("call-current"), "turn-interrupt"));
+        await settle();
+
+        client.emit(turnFinished("interrupted", "turn-interrupt"));
+        await settle();
+
+        const interrupted = toolCallUpdates(client).filter(update =>
+            (update as {toolCallId?: string}).toolCallId === "seg-current",
+        );
+        expect(interrupted).toContainEqual(expect.objectContaining({
+            status: "failed",
+            content: [{type: "content", content: {type: "text", text: "Tool call cancelled."}}],
+        }));
+        const beforeCompletion = toolCallUpdates(client);
+        expect(beforeCompletion.some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "seg-review"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+        const delivery = (client.agent as any).clientDelivery;
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-current")).toBeUndefined();
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-review")).toBe("seg-review");
+
+        client.emit(itemCompleted(backgroundCommandExecutionItem("call-review", "completed"), "turn-old"));
+        await settle();
+        const reviewUpdates = toolCallUpdates(client).filter(update =>
+            ["seg-review", "call-review"].includes((update as {toolCallId: string}).toolCallId),
+        );
+        expect(reviewUpdates.filter(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "seg-review"
+            && (update as {status?: string}).status === "completed",
+        )).toHaveLength(1);
+        expect(reviewUpdates.some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "seg-review"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+        expect(reviewUpdates.some(update =>
+            (update as {toolCallId?: string}).toolCallId === "call-review",
+        )).toBe(false);
+        expect(delivery.toolCallStarts.startIdFor(sessionId, "call-review")).toBeUndefined();
+    });
+
+    it("does not make a later tool-less turn wait for an older uncertain command", async () => {
+        const client = await connectSession(2);
+        closeClient = () => client.connection.close();
+        let listCalls = 0;
+        const list = vi.fn(async () => {
+            listCalls += 1;
+            if (listCalls === 1) return {data: [], nextCursor: null};
+            return await new Promise<never>(() => {});
+        });
+        client.setCodexResponse("thread/backgroundTerminals/list", list);
+
+        client.emit(turnStarted("turn-old"));
+        client.emit(itemStarted(backgroundCommandExecutionItem("old-candidate"), "turn-old"));
+        await settle();
+        client.emit(turnCompleted("turn-old"));
+        await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+        await settle();
+
+        const response = client.sendPrompt([{type: "text", text: "Hello"}]);
+        await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(1));
+        const clientUserMessageId = client.turnStartParams[0]!["clientUserMessageId"] as string;
+        client.emit(turnStarted());
+        client.emit(itemCompleted(userMessageItem(clientUserMessageId)));
+        await response;
+        client.emit(turnCompleted());
+        await client.promptRunFinished();
+        await settle();
+
+        expect(stateUpdates(client.transcript).at(-1)).toEqual({state: "idle", stopReason: "end_turn"});
+        await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        await new Promise(resolve => setTimeout(resolve, 1050));
+        expect(toolCallUpdates(client).some(update =>
+            (update as {toolCallId?: string, status?: string}).toolCallId === "old-candidate"
+            && (update as {status?: string}).status === "failed",
+        )).toBe(false);
+    });
 });

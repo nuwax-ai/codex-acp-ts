@@ -1,7 +1,10 @@
 import type {ServerNotification} from "../app-server";
 import type {ThreadItem} from "../app-server/v2";
 import type {ACPSessionConnection} from "../ACPSessionConnection";
-import type {CodexAppServerClient} from "../CodexAppServerClient";
+import {
+    canStartBackgroundTerminalList,
+    type CodexAppServerClient,
+} from "../CodexAppServerClient";
 import {
     AIR_ASYNC_TASKS_BACKGROUNDED_KEY,
     AIR_ASYNC_TASKS_KEY,
@@ -74,12 +77,16 @@ export class CodexBackgroundTerminalTasks {
         sessionId: string,
         commandTitle?: string,
         needsLiveConfirmation = false,
+        hasHistoricalCandidates = false,
     ): Promise<void> {
         const threadId = notificationThreadId(notification);
         if (threadId === null) return;
         if (notification.method === "turn/completed") {
             const needsAsyncTaskRefresh = this.enabled && !this.disposed && this.hasTrackedTask(threadId);
-            if (!needsLiveConfirmation && !needsAsyncTaskRefresh) return;
+            if (!needsLiveConfirmation && !needsAsyncTaskRefresh) {
+                if (hasHistoricalCandidates) this.refreshHistoricalCandidates(threadId, sessionId);
+                return;
+            }
             if (this.enabled && !this.disposed) {
                 await this.reconcile(threadId, sessionId);
             } else {
@@ -130,6 +137,16 @@ export class CodexBackgroundTerminalTasks {
 
     refresh(threadId: string = this.rootSessionId, sessionId: string = this.rootSessionId): void {
         void this.reconcile(threadId, sessionId);
+    }
+
+    /** Rechecks older unconfirmed candidates without delaying the turn that just ended. */
+    private refreshHistoricalCandidates(threadId: string, sessionId: string): void {
+        if (this.disposed) return;
+        if (this.enabled) {
+            void this.reconcile(threadId, sessionId);
+        } else if (this.appServerQueriesEnabled) {
+            void this.captureLiveTerminals(threadId);
+        }
     }
 
     async reconcile(threadId: string = this.rootSessionId, sessionId: string = this.rootSessionId): Promise<void> {
@@ -442,6 +459,7 @@ export class CodexBackgroundTerminalTasks {
         if (this.disposed || !this.appServerQueriesEnabled) return null;
         const appServer = this.appServer;
         if (typeof appServer?.backgroundTerminalPages !== "function") return null;
+        if (!canStartBackgroundTerminalList(appServer, threadId)) return null;
         const generation = this.appServerGeneration;
         const deadline = Date.now() + BACKGROUND_TERMINAL_QUERY_TIMEOUT_MS;
         const timeoutError = new Error(

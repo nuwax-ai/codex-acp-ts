@@ -136,4 +136,26 @@ describe("CodexSessionToolCalls background processes outliving their turn", () =
         ).map(toolCallUpdate).map(update => update.toolCallId)).toEqual(["candidate-2"]);
         expect(calls.has("candidate-2")).toBe(false);
     });
+
+    it("scopes synchronous confirmation to the completing turn and interrupted cleanup to its own turn", () => {
+        const calls = new CodexSessionToolCalls();
+        calls.start("old-candidate", {hasTerminal: true, processId: "42", turnId: "turn-old"});
+        calls.applyConfirmedLiveProcesses(new Map());
+
+        expect(calls.needsLiveConfirmation()).toBe(true);
+        expect(calls.needsLiveConfirmation("turn-old")).toBe(true);
+        expect(calls.needsLiveConfirmation("turn-next")).toBe(false);
+
+        calls.start("current", {hasTerminal: false, processId: "84", turnId: "turn-next"});
+        expect(calls.needsLiveConfirmation("turn-next")).toBe(true);
+        expect(calls.finishOutstandingForTurn("Tool call cancelled.", "turn-next").map(toolCallUpdate)
+            .map(update => update.toolCallId)).toEqual(["current"]);
+        expect(calls.has("old-candidate")).toBe(true);
+        expect(calls.backgroundIds()).toEqual(["old-candidate"]);
+
+        calls.start("unowned", {hasTerminal: false});
+        expect(calls.finishOutstandingForTurn("Tool call cancelled.", "turn-next").map(toolCallUpdate)).toEqual([]);
+        expect(calls.has("old-candidate")).toBe(true);
+        expect(calls.has("unowned")).toBe(true);
+    });
 });

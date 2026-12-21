@@ -1,8 +1,10 @@
 import {describe, expect, it, vi} from "vitest";
+import {PassThrough} from "node:stream";
 import {CodexAppServerClient} from "../CodexAppServerClient";
 import {TitleGenerator} from "../TitleGenerator";
 import type {ServerNotification} from "../app-server";
-import type {MessageConnection} from "vscode-jsonrpc/node";
+import * as rpc from "vscode-jsonrpc/node";
+import type {CancellationToken, MessageConnection} from "vscode-jsonrpc/node";
 
 function createUsageNotification(threadId: string, totalTokens = 100): ServerNotification {
     const usage = {
@@ -227,5 +229,69 @@ describe("CodexAppServerClient restored token usage capture", () => {
         client.dispose();
 
         expect(armedCaptures(client).size).toBe(0);
+    });
+});
+
+describe("CodexAppServerClient background terminal pagination", () => {
+    it("ends an aborted iterator promptly and limits unanswered list RPCs until they settle", async () => {
+        const clientToServer = new PassThrough();
+        const serverToClient = new PassThrough();
+        const clientRpc = rpc.createMessageConnection(
+            new rpc.StreamMessageReader(serverToClient),
+            new rpc.StreamMessageWriter(clientToServer),
+        );
+        const serverRpc = rpc.createMessageConnection(
+            new rpc.StreamMessageReader(clientToServer),
+            new rpc.StreamMessageWriter(serverToClient),
+        );
+        const requests: unknown[] = [];
+        const answers: Array<(response: unknown) => void> = [];
+        let firstCancellationToken: CancellationToken | undefined;
+        serverRpc.onRequest("thread/backgroundTerminals/list", (params: unknown, token: CancellationToken) => {
+            requests.push(params);
+            if (firstCancellationToken === undefined) firstCancellationToken = token;
+            return new Promise(resolve => answers.push(resolve));
+        });
+        clientRpc.listen();
+        serverRpc.listen();
+
+        try {
+            const client = new CodexAppServerClient(clientRpc);
+            const controller = new AbortController();
+            const first = (async () => {
+                for await (const _page of client.backgroundTerminalPages("thread-1", {signal: controller.signal})) {
+                    // wait for an RPC the server never answers
+                }
+            })();
+            await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+            controller.abort(new Error("lookup timed out"));
+            await expect(first).rejects.toThrow("lookup timed out");
+            await vi.waitFor(() => expect(firstCancellationToken?.isCancellationRequested).toBe(true));
+            expect(clientRpc.hasPendingResponse()).toBe(true);
+            expect(client.backgroundTerminalListRequestsInFlight("thread-1")).toBe(1);
+
+            const overlapping: unknown[] = [];
+            for await (const page of client.backgroundTerminalPages("thread-1")) overlapping.push(page);
+            expect(overlapping).toEqual([]);
+            expect(requests).toHaveLength(1);
+            expect(clientRpc.hasPendingResponse()).toBe(true);
+
+            answers[0]!({data: [{itemId: "late", processId: "42", command: "sleep 1"}], nextCursor: null});
+            await vi.waitFor(() => expect(client.backgroundTerminalListRequestsInFlight("thread-1")).toBe(0));
+            expect(clientRpc.hasPendingResponse()).toBe(false);
+
+            const next = client.backgroundTerminalPages("thread-2");
+            const pendingPage = next.next();
+            await vi.waitFor(() => expect(requests).toHaveLength(2));
+            answers[1]!({data: [], nextCursor: null});
+            expect(await pendingPage).toEqual({done: false, value: []});
+            expect(await next.next()).toEqual({done: true, value: undefined});
+        } finally {
+            clientRpc.dispose();
+            serverRpc.dispose();
+            clientToServer.destroy();
+            serverToClient.destroy();
+        }
     });
 });

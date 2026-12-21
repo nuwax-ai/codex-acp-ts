@@ -561,14 +561,21 @@ export class CodexEventHandler {
         }
         if (!handledBySubagents) {
             const threadId = (notification.params as {threadId?: unknown}).threadId;
-            const needsLiveConfirmation = notification.method === "turn/completed"
-                && typeof threadId === "string"
-                && this.openToolCalls(threadId).needsLiveConfirmation();
+            const openToolCalls = typeof threadId === "string" ? this.openToolCalls(threadId) : undefined;
+            const completedTurnId = notification.method === "turn/completed"
+                ? (notification.params as {turn?: {id?: unknown}}).turn?.id
+                : undefined;
+            const needsLiveConfirmation = typeof completedTurnId === "string"
+                && openToolCalls?.needsLiveConfirmation(completedTurnId) === true;
+            const hasHistoricalCandidates = notification.method === "turn/completed"
+                && !needsLiveConfirmation
+                && openToolCalls?.needsLiveConfirmation() === true;
             await this.sessionState.asyncTasks.handleNotification(
                 notification,
                 this.subagents.notificationSessionId(notification),
                 toolCallTitle(updateEvent),
                 needsLiveConfirmation,
+                hasHistoricalCandidates,
             );
         }
         if (handledBySubagents) return;
@@ -748,9 +755,12 @@ export class CodexEventHandler {
                 // A failed turn (output limit, stream error) leaves background
                 // processes and inconclusive command candidates running: the
                 // engine reports their real completion or exits, so they are not
-                // failed here. A user interruption
-                // closes everything, as before: the client is tearing the turn
-                // down and an ACP v1 client has nothing else to end the card.
+                // failed here. A user interruption closes the interrupted
+                // turn's own calls, as before: the client is tearing that turn
+                // down and an ACP v1 client has nothing else to end its cards.
+                // Background/uncertain calls retained from other turns still
+                // outlive it and keep their aliases until real completion or
+                // engine exit.
                 const failedTurn = notification.params.turn.status === "failed";
                 if (notification.params.turn.status !== "completed") {
                     const message = notification.params.turn.status === "interrupted"
@@ -758,7 +768,12 @@ export class CodexEventHandler {
                         : "Tool call failed: the turn ended before it finished.";
                     const outstanding = failedTurn
                         ? this.sessionState.openToolCalls.finishOutstandingExceptBackground(message)
-                        : this.sessionState.openToolCalls.finishOutstanding(message);
+                        : notification.params.turn.status === "interrupted"
+                            ? this.sessionState.openToolCalls.finishOutstandingForTurn(
+                                message,
+                                notification.params.turn.id,
+                            )
+                            : this.sessionState.openToolCalls.finishOutstanding(message);
                     for (const update of outstanding) {
                         await this.session.update(update, this.subagents.notificationSessionId(notification));
                     }

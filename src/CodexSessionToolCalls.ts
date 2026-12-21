@@ -104,10 +104,16 @@ export class CodexSessionToolCalls {
         }
     }
 
-    /** Whether this turn has unconfirmed command candidates that need the live terminal list. */
-    needsLiveConfirmation(): boolean {
+    /**
+     * Whether unconfirmed command candidates need the live terminal list.
+     * With `turnId`, only candidates started by that turn need the synchronous
+     * lookup at its boundary; older candidates are reconciled off the critical
+     * path so they do not delay later tool-less turns.
+     */
+    needsLiveConfirmation(turnId?: string): boolean {
         for (const entry of this.open.values()) {
-            if (!entry.background && entry.processId !== undefined) return true;
+            if (entry.background || entry.processId === undefined) continue;
+            if (turnId === undefined || entry.turnId === turnId) return true;
         }
         return false;
     }
@@ -178,6 +184,31 @@ export class CodexSessionToolCalls {
         const updates: UpdateSessionEvent[] = [];
         for (const [itemId, {hasTerminal, turnId: owner}] of this.open) {
             if (turnId !== undefined && owner !== undefined && owner !== turnId) continue;
+            updates.push({
+                sessionUpdate: "tool_call_update",
+                toolCallId: itemId,
+                status: "failed",
+                content: [{type: "content", content: {type: "text", text: message}}],
+                ...(hasTerminal ? {
+                    _meta: {
+                        terminal_exit: {exit_code: null, signal: null, terminal_id: itemId},
+                    },
+                } : {}),
+            });
+            this.open.delete(itemId);
+        }
+        return updates;
+    }
+
+    /**
+     * Fails only calls owned by the interrupted turn. Entries from other turns
+     * (including inconclusive candidates retained there) and entries whose turn
+     * is unknown keep their cards and aliases for completion or engine exit.
+     */
+    finishOutstandingForTurn(message: string, turnId: string): UpdateSessionEvent[] {
+        const updates: UpdateSessionEvent[] = [];
+        for (const [itemId, {hasTerminal, turnId: owner}] of this.open) {
+            if (owner !== turnId) continue;
             updates.push({
                 sessionUpdate: "tool_call_update",
                 toolCallId: itemId,
