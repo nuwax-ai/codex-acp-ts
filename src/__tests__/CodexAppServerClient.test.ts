@@ -1,6 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import {PassThrough} from "node:stream";
-import {CodexAppServerClient} from "../CodexAppServerClient";
+import {BackgroundTerminalListDeferredError, CodexAppServerClient} from "../CodexAppServerClient";
 import {TitleGenerator} from "../TitleGenerator";
 import type {ServerNotification} from "../app-server";
 import * as rpc from "vscode-jsonrpc/node";
@@ -271,9 +271,8 @@ describe("CodexAppServerClient background terminal pagination", () => {
             expect(clientRpc.hasPendingResponse()).toBe(true);
             expect(client.backgroundTerminalListRequestsInFlight("thread-1")).toBe(1);
 
-            const overlapping: unknown[] = [];
-            for await (const page of client.backgroundTerminalPages("thread-1")) overlapping.push(page);
-            expect(overlapping).toEqual([]);
+            const overlapping = client.backgroundTerminalPages("thread-1").next();
+            await expect(overlapping).rejects.toBeInstanceOf(BackgroundTerminalListDeferredError);
             expect(requests).toHaveLength(1);
             expect(clientRpc.hasPendingResponse()).toBe(true);
 
@@ -287,6 +286,56 @@ describe("CodexAppServerClient background terminal pagination", () => {
             answers[1]!({data: [], nextCursor: null});
             expect(await pendingPage).toEqual({done: false, value: []});
             expect(await next.next()).toEqual({done: true, value: undefined});
+        } finally {
+            clientRpc.dispose();
+            serverRpc.dispose();
+            clientToServer.destroy();
+            serverToClient.destroy();
+        }
+    });
+
+    it("checks the global unanswered-RPC limit before every page and rejects instead of sending a fifth request", async () => {
+        const clientToServer = new PassThrough();
+        const serverToClient = new PassThrough();
+        const clientRpc = rpc.createMessageConnection(
+            new rpc.StreamMessageReader(serverToClient),
+            new rpc.StreamMessageWriter(clientToServer),
+        );
+        const serverRpc = rpc.createMessageConnection(
+            new rpc.StreamMessageReader(clientToServer),
+            new rpc.StreamMessageWriter(serverToClient),
+        );
+        const requests: Array<{threadId: string, cursor?: string | null}> = [];
+        const answers: Array<(response: unknown) => void> = [];
+        serverRpc.onRequest("thread/backgroundTerminals/list", (params: {threadId: string, cursor?: string | null}) => {
+            requests.push(params);
+            return new Promise(resolve => answers.push(resolve));
+        });
+        clientRpc.listen();
+        serverRpc.listen();
+
+        try {
+            const client = new CodexAppServerClient(clientRpc);
+            const paginated = client.backgroundTerminalPages("thread-pages");
+            const firstPage = paginated.next();
+            await vi.waitFor(() => expect(requests).toHaveLength(1));
+            answers[0]!({data: [], nextCursor: "next-page"});
+            await expect(firstPage).resolves.toEqual({done: false, value: []});
+
+            const pending = ["thread-a", "thread-b", "thread-c", "thread-d"].map(threadId => {
+                const page = client.backgroundTerminalPages(threadId).next();
+                page.catch(() => {});
+                return page;
+            });
+            await vi.waitFor(() => expect(requests).toHaveLength(5));
+            expect(client.backgroundTerminalListRequestsInFlight()).toBe(4);
+
+            await expect(paginated.next()).rejects.toBeInstanceOf(BackgroundTerminalListDeferredError);
+            expect(requests).toHaveLength(5);
+            expect(requests.some(request => request.cursor === "next-page")).toBe(false);
+
+            for (const resolve of answers.slice(1)) resolve({data: [], nextCursor: null});
+            await Promise.all(pending);
         } finally {
             clientRpc.dispose();
             serverRpc.dispose();

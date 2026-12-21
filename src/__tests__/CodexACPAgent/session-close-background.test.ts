@@ -108,4 +108,51 @@ describe("Background cleanup failures", () => {
             await expect(h.request("session/close", {sessionId})).resolves.toEqual({});
         } finally { h.connection.close(); }
     });
+
+    it("does not treat a capacity-deferred list as empty during session close", async () => {
+        const h = await connectSession();
+        const unsubscribed = vi.fn(async () => ({status: "unsubscribed"}));
+        const terminated: unknown[] = [];
+        const pendingResolvers: Array<(value: unknown) => void> = [];
+        const pendingQueries: Array<Promise<IteratorResult<unknown>>> = [];
+        const iterators: Array<AsyncGenerator<unknown>> = [];
+        h.setCodexResponse("thread/backgroundTerminals/list", async params => {
+            const threadId = (params as {threadId: string}).threadId;
+            if (threadId === sessionId) {
+                return {data: [{itemId: "one", processId: "1", command: "sleep"}], nextCursor: null};
+            }
+            return await new Promise(resolve => pendingResolvers.push(resolve));
+        });
+        h.setCodexResponse("thread/backgroundTerminals/terminate", async params => {
+            terminated.push(params);
+            return {terminated: true};
+        });
+        h.setCodexResponse("thread/unsubscribe", unsubscribed);
+        try {
+            for (const threadId of ["thread-a", "thread-b", "thread-c", "thread-d"]) {
+                const iterator = (h.appServer.backgroundTerminalPages as unknown as (
+                    threadId: string,
+                ) => AsyncGenerator<unknown>)(threadId);
+                iterators.push(iterator);
+                const pending = iterator.next();
+                pending.catch(() => {});
+                pendingQueries.push(pending);
+            }
+            await vi.waitFor(() => expect(pendingResolvers).toHaveLength(4));
+
+            await expect(h.request("session/close", {sessionId})).rejects.toMatchObject({code: -32603});
+            expect(unsubscribed).not.toHaveBeenCalled();
+            expect(terminated).toEqual([]);
+
+            for (const resolve of pendingResolvers) resolve({data: [], nextCursor: null});
+            await Promise.all(pendingQueries);
+            for (const iterator of iterators) await iterator.next();
+
+            await expect(h.request("session/close", {sessionId})).resolves.toEqual({});
+            expect(terminated).toEqual([{threadId: sessionId, processId: "1"}]);
+            expect(unsubscribed).toHaveBeenCalledOnce();
+        } finally {
+            h.connection.close();
+        }
+    });
 });

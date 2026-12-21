@@ -125,6 +125,14 @@ const MAX_PENDING_BACKGROUND_TERMINAL_LIST_REQUESTS = 4;
 const pendingBackgroundTerminalLists = new WeakMap<object, Map<string, number>>();
 const activeBackgroundTerminalListQueries = new WeakMap<object, Set<string>>();
 
+/** A lookup was not started or could not continue because earlier RPCs are still unanswered. */
+export class BackgroundTerminalListDeferredError extends Error {
+    constructor(readonly threadId: string, message: string) {
+        super(message);
+        this.name = "BackgroundTerminalListDeferredError";
+    }
+}
+
 function pendingBackgroundTerminalListCounts(client: object): Map<string, number> {
     let pending = pendingBackgroundTerminalLists.get(client);
     if (!pending) {
@@ -134,15 +142,20 @@ function pendingBackgroundTerminalListCounts(client: object): Map<string, number
     return pending;
 }
 
-/** Whether a new list RPC may start without accumulating unanswered requests. */
-export function canStartBackgroundTerminalList(client: object, threadId: string): boolean {
-    if (activeBackgroundTerminalListQueries.get(client)?.has(threadId)) return false;
+/** Whether another page RPC may start without accumulating unanswered requests. */
+function canReserveBackgroundTerminalListPage(client: object, threadId: string): boolean {
     const pending = pendingBackgroundTerminalLists.get(client);
     if (!pending) return true;
     if ((pending.get(threadId) ?? 0) > 0) return false;
     let total = 0;
     for (const count of pending.values()) total += count;
     return total < MAX_PENDING_BACKGROUND_TERMINAL_LIST_REQUESTS;
+}
+
+/** Whether a new paginated lookup may start for this thread. */
+export function canStartBackgroundTerminalList(client: object, threadId: string): boolean {
+    if (activeBackgroundTerminalListQueries.get(client)?.has(threadId)) return false;
+    return canReserveBackgroundTerminalListPage(client, threadId);
 }
 
 function beginBackgroundTerminalListQuery(client: object, threadId: string): () => void {
@@ -959,13 +972,24 @@ export class CodexAppServerClient {
         options: {signal?: AbortSignal} = {},
     ): AsyncGenerator<ThreadBackgroundTerminal[]> {
         const {signal} = options;
-        if (!canStartBackgroundTerminalList(this, threadId)) return;
+        if (!canStartBackgroundTerminalList(this, threadId)) {
+            throw new BackgroundTerminalListDeferredError(
+                threadId,
+                `Background terminal list for thread ${threadId} is deferred while earlier list requests are awaiting responses`,
+            );
+        }
         const endQuery = beginBackgroundTerminalListQuery(this, threadId);
         try {
             const seen = new Set<string>();
             let cursor: string | null = null;
             do {
                 if (signal?.aborted) throw backgroundTerminalsAbortError(signal);
+                if (!canReserveBackgroundTerminalListPage(this, threadId)) {
+                    throw new BackgroundTerminalListDeferredError(
+                        threadId,
+                        `Background terminal list for thread ${threadId} cannot continue while the connection's unanswered list-request limit is reached`,
+                    );
+                }
                 let cancellation: CancellationTokenSource | undefined;
                 let onAbort: (() => void) | undefined;
                 if (signal) {
