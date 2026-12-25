@@ -50,9 +50,12 @@ ACP 宿主 ──stdio──> nuwax-harness-acp-ts 适配器 ──JSON-RPC─�
 
 **思考行为(`NUWAX_THINKING_CONFIG`、`thinking_effort_style`、关思考的省略回退与
 "本轮使用厂商默认"提示、Chat 线内联 `<think>` 自动拆分)需要引擎 ≥0.18.87 且适配器 ≥1.2.73**
-(当前 1.2.82 锁定引擎 0.18.96;0.18.96 让 MCP 配置支持环境变量模板 `${VAR}`、`${VAR:-默认值}`、
-`{env:VAR}`(stdio 与远程 HTTP MCP 均适用,只在建立连接时展开,读配置/写回配置仍保留模板;必填的
-`command`/`url` 缺变量时直接报错),本次适配器代码无改动。1.2.81/0.18.95 修失败轮终态与编辑标题:文件变更标题统一为 `Edit`
+(当前 1.2.83 锁定引擎 0.18.97;本次适配器代码无改动。0.18.97 加固 0.18.96 的 MCP 环境变量模板:
+模板只为宿主自己写的配置展开,executor 声明的 server 与远程环境选中的插件(HTTP 与 stdio)引用
+`${VAR}`/`{env:VAR}` 时直接启动失败且不读取任何宿主环境变量;OAuth 登录与 `mcp add` 只展开一次;
+`mcp add` 对未闭合、非法变量名的模板在写入前报错。1.2.82 锁定引擎 0.18.96:MCP 配置支持环境变量模板
+`${VAR}`、`${VAR:-默认值}`、`{env:VAR}`(stdio 与远程 HTTP MCP 均适用,只在建立连接时展开,读配置/写回
+配置仍保留模板;必填的 `command`/`url` 缺变量时直接报错)。1.2.81/0.18.95 修失败轮终态与编辑标题:文件变更标题统一为 `Edit`
 (旧标题 `Editing files`/`Edit files` 的审批规则由客户端按别名兼容),对未协商 typed 失败的客户端也把
 `turn/completed status=failed` 的终态失败挂在 `PromptResponse._meta.codex.sessionFailure`(`stopReason`
 仍为 `end_turn`),声明 `_meta.codex.terminalFailureMeta: true` 的客户端不再收到作为助手正文的错误文本,
